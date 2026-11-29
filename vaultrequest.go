@@ -158,7 +158,6 @@ type vaultRequest struct {
 	path         secretPath
 	field        string
 	format       valueFormat
-	createdAt    time.Time
 
 	status    vaultStatus
 	decidedAt time.Time
@@ -318,18 +317,25 @@ func (s *vaultStore) claim(state, loginSecret string) (vaultRequest, error) {
 	return *r, nil
 }
 
-// succeed records a claimed request's success. A read's wrapping token
-// is held until collected, or until Vault expires it: readWrapTTL from
-// wrappedAt, taken before the read, since Vault starts the clock when it
-// answers rather than when this records it.
-func (s *vaultStore) succeed(id, wrapToken string, wrappedAt time.Time) {
+// succeedRead records a read's success. Its wrapping token is held
+// until collected, or until Vault expires it: readWrapTTL from wrappedAt,
+// taken before the read, since Vault starts the clock when it answers
+// rather than when this records it.
+func (s *vaultStore) succeedRead(id, wrapToken string, wrappedAt time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r := s.m[id]; r != nil {
 		s.decide(r, statusDone)
-		if r.kind == kindRead {
-			r.wrapToken, r.wrapExpires = wrapToken, wrappedAt.Add(readWrapTTL)
-		}
+		r.wrapToken, r.wrapExpires = wrapToken, wrappedAt.Add(readWrapTTL)
+	}
+}
+
+// succeedMint records a mint's success. It hands nothing over.
+func (s *vaultStore) succeedMint(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.m[id]; r != nil {
+		s.decide(r, statusDone)
 	}
 }
 
@@ -457,8 +463,7 @@ func (s *server) createVaultRequest(kind vaultKind, rawPath, field string, forma
 			return nil, fmt.Errorf("minting token: %w", err)
 		}
 	}
-	r.createdAt = s.vaultStore.now()
-	r.approveBy = r.createdAt.Add(requestTTL)
+	r.approveBy = s.vaultStore.now().Add(requestTTL)
 	s.vaultStore.add(r)
 	slog.Info("vault request registered", "id", r.id, "kind", kind, "path", path.String())
 
@@ -510,10 +515,14 @@ func (s *server) vaultDecide(ctx context.Context, id, token, verb string) (*logi
 		return nil, page{http.StatusOK, "Denied", "Nothing was read or written. You can close this page.", ""}
 	}
 
-	// Check before calling Vault, so a dead link says so without a
-	// round trip.
-	if _, err := s.vaultStore.peek(id, token); err != nil {
+	// Check before calling Vault, so a dead or decided link says so
+	// without a round trip.
+	r, err := s.vaultStore.peek(id, token)
+	if err != nil {
 		return nil, errorPage(err)
+	}
+	if !r.status.open() {
+		return nil, errorPage(errAlreadyDecided)
 	}
 	clientNonce, err := randHex(16)
 	if err != nil {
@@ -601,7 +610,7 @@ func (s *server) vaultCallback(ctx context.Context, state, code, loginError, log
 			slog.Error("vault read", "id", r.id, "err", err)
 			return fail(http.StatusBadGateway, "The read failed.")
 		}
-		s.vaultStore.succeed(r.id, wrap, wrappedAt)
+		s.vaultStore.succeedRead(r.id, wrap, wrappedAt)
 		slog.Info("vault read approved", "id", r.id, "path", r.path.String())
 		return page{http.StatusOK, "Approved",
 			fmt.Sprintf("%s is ready for the requester to collect, once. You can close this page.", r.path), ""}
@@ -620,7 +629,7 @@ func (s *server) vaultCallback(ctx context.Context, state, code, loginError, log
 			slog.Error("vault create", "id", r.id, "err", err)
 			return fail(http.StatusBadGateway, "The write failed.")
 		}
-		s.vaultStore.succeed(r.id, "", time.Time{})
+		s.vaultStore.succeedMint(r.id)
 		slog.Info("vault mint approved", "id", r.id, "path", r.path.String())
 		return page{http.StatusOK, "Created",
 			fmt.Sprintf("Created %s with a generated %q. The value was not shown to anyone. You can close this page.",

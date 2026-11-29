@@ -641,11 +641,31 @@ func TestVaultApprovedReadStaysDecidedAfterItsWrapLapses(t *testing.T) {
 	h.fv.secrets["kv/data/a"] = map[string]string{"k": "v"}
 	reg := h.register(url.Values{"kind": {"read"}, "path": {"a"}})
 	h.callback(h.login(reg), "good-code")
-	h.now = h.now.Add(readWrapTTL + time.Second)
+	// Past both deadlines - the wrap's and the time to approve - so this
+	// fails if either is read as the request having expired.
+	h.now = h.now.Add(requestTTL + readWrapTTL + time.Second)
 
 	token := strings.TrimPrefix(reg.approvePath(), "/v/"+reg.ID+"/")
 	if err := h.svc.s.vaultStore.deny(reg.ID, token); !errors.Is(err, errAlreadyDecided) {
 		t.Errorf("deny on an approved read after its wrap lapsed = %v, want errAlreadyDecided", err)
+	}
+}
+
+// Pressing approve on a request already decided is refused before any
+// call to Vault, which would otherwise open an OIDC state for nothing.
+func TestVaultApprovingADecidedRequestDoesNotReachVault(t *testing.T) {
+	h := newVaultHarness(t)
+	h.fv.secrets["kv/data/a"] = map[string]string{"k": "v"}
+	reg := h.register(url.Values{"kind": {"read"}, "path": {"a"}})
+	h.callback(h.login(reg), "good-code")
+	issued := h.fv.nextID
+
+	code, _, _ := h.do("POST", reg.approvePath()+"/approve", "", nil)
+	if code != http.StatusGone {
+		t.Errorf("approve on a decided request: got %d, want 410", code)
+	}
+	if h.fv.nextID != issued {
+		t.Error("approve on a decided request started a Vault login")
 	}
 }
 
@@ -662,10 +682,10 @@ func TestVaultLoginFromAMismatchedRoleIsRevokedUnused(t *testing.T) {
 		t.Errorf("result %+v, want failed with no token", res)
 	}
 	if h.fv.dataCalls != 0 {
-		t.Error("a token from a mismatched role was used")
+		t.Errorf("%d data calls with a mismatched role's token, want 0", h.fv.dataCalls)
 	}
 	if len(h.fv.revoked) != 1 || len(h.fv.tokens) != 0 {
-		t.Error("a token from a mismatched role was not revoked")
+		t.Errorf("revoked %d tokens, %d still live; want 1 revoked, 0 live", len(h.fv.revoked), len(h.fv.tokens))
 	}
 }
 

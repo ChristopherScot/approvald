@@ -67,6 +67,10 @@ const (
 	// The revoke gets a deadline of its own, so a slow login and operation
 	// cannot use up the time it needs.
 	revokeTimeout = 5 * time.Second
+
+	// drainLimit bounds how much of a response body is read just so its
+	// connection can be reused; past it, a new connection is cheaper.
+	drainLimit = 64 << 10
 )
 
 // wrapTTLHeader is a wrap TTL as Vault's header takes it, in seconds.
@@ -124,8 +128,10 @@ func (v *vaultClient) authURL(ctx context.Context, redirectURI, clientNonce stri
 }
 
 // login completes the OIDC login and returns the resulting token - only
-// if it carries exactly the approvald policy. One that carries more is
-// revoked and refused.
+// if it matches the approvald role this code was written against: the
+// approvald policy and nothing else (errUnexpectedPolicies otherwise),
+// and tokenUses uses (errRoleMismatch otherwise). A token refused either
+// way is revoked before login returns.
 func (v *vaultClient) login(ctx context.Context, state, code, clientNonce string) (string, error) {
 	q := url.Values{"state": {state}, "code": {code}, "client_nonce": {clientNonce}}
 	var out struct {
@@ -225,7 +231,7 @@ func (v *vaultClient) do(ctx context.Context, method, path, token string, hdr ht
 	// Drained before closing, so the connection can be reused - up to a
 	// bound, since a body that large is not one to wait for.
 	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainLimit))
 		_ = resp.Body.Close()
 	}()
 
