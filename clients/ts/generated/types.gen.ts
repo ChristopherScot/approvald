@@ -374,6 +374,10 @@ export type VaultDecideErrors = {
     /**
      * An explanation for a person.
      */
+    500: string;
+    /**
+     * An explanation for a person.
+     */
     502: string;
     /**
      * An error this operation does not otherwise document.

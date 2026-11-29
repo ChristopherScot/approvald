@@ -769,6 +769,22 @@ func (s VaultDecideGone) Read(p []byte) (n int, err error) {
 
 func (*VaultDecideGone) vaultDecideRes() {}
 
+type VaultDecideInternalServerError struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultDecideInternalServerError) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultDecideInternalServerError) vaultDecideRes() {}
+
 type VaultDecideNotFound struct {
 	Data io.Reader
 }

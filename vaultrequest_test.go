@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,14 +40,21 @@ type fakeVault struct {
 	// identityPolicies are added to every login token, as an identity
 	// policy on the logging-in entity would be.
 	identityPolicies []string
+	// roleUses is the role's token_num_uses: what a login token is
+	// issued with and reports.
+	roleUses int
+	// onRead runs as a read is answered, for a test that needs time to
+	// pass during the call.
+	onRead func()
 }
 
 func newFakeVault(t *testing.T) (*fakeVault, *httptest.Server) {
 	fv := &fakeVault{
-		secrets: map[string]map[string]string{},
-		states:  map[string]string{},
-		tokens:  map[string]int{},
-		wrapped: map[string]string{},
+		secrets:  map[string]map[string]string{},
+		states:   map[string]string{},
+		tokens:   map[string]int{},
+		wrapped:  map[string]string{},
+		roleUses: tokenUses,
 	}
 	srv := httptest.NewServer(http.HandlerFunc(fv.serve))
 	t.Cleanup(srv.Close)
@@ -91,10 +99,10 @@ func (fv *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 		delete(fv.states, q.Get("state"))
 		fv.nextID++
 		tok := fmt.Sprintf("login-token-%d", fv.nextID)
-		fv.tokens[tok] = tokenUses
+		fv.tokens[tok] = fv.roleUses
 		reply(200, map[string]any{"auth": map[string]any{
 			"client_token": tok, "token_policies": []string{"approvald"},
-			"identity_policies": fv.identityPolicies}})
+			"identity_policies": fv.identityPolicies, "num_uses": fv.roleUses}})
 
 	case p == "auth/token/revoke-self":
 		tok := r.Header.Get("X-Vault-Token")
@@ -120,6 +128,9 @@ func (fv *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method {
 		case http.MethodGet:
+			if fv.onRead != nil {
+				fv.onRead()
+			}
 			if _, ok := fv.secrets[p]; !ok {
 				reply(404, nil)
 				return
@@ -618,5 +629,59 @@ func TestVaultTransportErrorsDoNotCarryTheURL(t *testing.T) {
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("error %q contains %s", err, secret)
 		}
+	}
+}
+
+// The approval link of a read that was approved and then not collected
+// still belongs to a decided request: reopening it, or pressing deny,
+// is answered "already decided", not "expired" - the request was
+// approved, whatever has happened to its wrapping token since.
+func TestVaultApprovedReadStaysDecidedAfterItsWrapLapses(t *testing.T) {
+	h := newVaultHarness(t)
+	h.fv.secrets["kv/data/a"] = map[string]string{"k": "v"}
+	reg := h.register(url.Values{"kind": {"read"}, "path": {"a"}})
+	h.callback(h.login(reg), "good-code")
+	h.now = h.now.Add(readWrapTTL + time.Second)
+
+	token := strings.TrimPrefix(reg.approvePath(), "/v/"+reg.ID+"/")
+	if err := h.svc.s.vaultStore.deny(reg.ID, token); !errors.Is(err, errAlreadyDecided) {
+		t.Errorf("deny on an approved read after its wrap lapsed = %v, want errAlreadyDecided", err)
+	}
+}
+
+// A role whose token budget differs from the one this code spends is a
+// drift between the two repos. The login is refused and revoked before
+// it is used, rather than failing at the revoke.
+func TestVaultLoginFromAMismatchedRoleIsRevokedUnused(t *testing.T) {
+	h := newVaultHarness(t)
+	h.fv.secrets["kv/data/a"] = map[string]string{"k": "v"}
+	h.fv.roleUses = tokenUses + 1
+	reg := h.register(url.Values{"kind": {"read"}, "path": {"a"}})
+	h.callback(h.login(reg), "good-code")
+	if _, res := h.collect(reg, reg.CollectToken); res.Status != "failed" || res.WrapToken != "" {
+		t.Errorf("result %+v, want failed with no token", res)
+	}
+	if h.fv.dataCalls != 0 {
+		t.Error("a token from a mismatched role was used")
+	}
+	if len(h.fv.revoked) != 1 || len(h.fv.tokens) != 0 {
+		t.Error("a token from a mismatched role was not revoked")
+	}
+}
+
+// Vault starts a wrapping token's TTL when it answers the read, so the
+// expiry approvald keeps counts from before the call, not from when the
+// answer is recorded. A read that takes a while must not have its token
+// handed over after Vault has expired it.
+func TestVaultWrapExpiryCountsFromBeforeTheRead(t *testing.T) {
+	h := newVaultHarness(t)
+	h.fv.secrets["kv/data/a"] = map[string]string{"k": "v"}
+	h.fv.onRead = func() { h.now = h.now.Add(10 * time.Second) } // a slow read
+	reg := h.register(url.Values{"kind": {"read"}, "path": {"a"}})
+	h.callback(h.login(reg), "good-code")
+
+	h.now = h.now.Add(readWrapTTL - 5*time.Second) // past Vault's expiry, not past the answer's
+	if _, res := h.collect(reg, reg.CollectToken); res.WrapToken != "" {
+		t.Errorf("collect handed over a wrapping token Vault had already expired: %+v", res)
 	}
 }

@@ -276,6 +276,11 @@ paths:
           content:
             text/html:
               schema: { type: string }
+        '500':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
         '502':
           description: An explanation for a person.
           content:

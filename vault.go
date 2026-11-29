@@ -56,9 +56,12 @@ const (
 	// wrapping on the whole path; nothing ever unwraps it.
 	mintWrapTTL = time.Minute
 
-	// tokenUses is the role's token_num_uses, which every approval spends
-	// exactly: the one operation, then the revoke. A third call with the
-	// token would make the revoke fail. The test fake enforces it.
+	// tokenUses is the approvald role's token_num_uses, set in the homelab
+	// repo's bootstrap/vault-policies.sh. Every approval spends exactly
+	// that: the one operation, then the revoke. login refuses a token with
+	// any other budget, so a role changed on one side fails at the first
+	// approval rather than at a revoke; the test fake spends it as Vault
+	// does, so a third call with the token fails the tests.
 	tokenUses = 2
 
 	// The revoke gets a deadline of its own, so a slow login and operation
@@ -84,6 +87,9 @@ var (
 	// errUnexpectedPolicies is a login token carrying more than the
 	// approvald policy, which would bypass every rule that policy sets.
 	errUnexpectedPolicies = errors.New("the login token carries policies other than approvald")
+	// errRoleMismatch is a login token whose limits differ from what this
+	// code was written against: the role and tokenUses have drifted apart.
+	errRoleMismatch = errors.New("the approvald role does not match this version of approvald")
 )
 
 type vaultClient struct {
@@ -127,6 +133,7 @@ func (v *vaultClient) login(ctx context.Context, state, code, clientNonce string
 			ClientToken      string   `json:"client_token"`
 			TokenPolicies    []string `json:"token_policies"`
 			IdentityPolicies []string `json:"identity_policies"`
+			NumUses          int      `json:"num_uses"`
 		} `json:"auth"`
 	}
 	if err := v.do(ctx, http.MethodGet, "auth/"+oidcMount+"/oidc/callback?"+q.Encode(), "", nil, nil, &out); err != nil {
@@ -135,11 +142,18 @@ func (v *vaultClient) login(ctx context.Context, state, code, clientNonce string
 	if out.Auth.ClientToken == "" {
 		return "", errors.New("login returned no token")
 	}
-	if !slices.Equal(out.Auth.TokenPolicies, []string{oidcRole}) || len(out.Auth.IdentityPolicies) > 0 {
+	refuse := func(why error) (string, error) {
 		if err := v.revoke(ctx, out.Auth.ClientToken); err != nil {
-			return "", errors.Join(errUnexpectedPolicies, fmt.Errorf("revoking it: %w", err))
+			return "", errors.Join(why, fmt.Errorf("revoking it: %w", err))
 		}
-		return "", errUnexpectedPolicies
+		return "", why
+	}
+	if !slices.Equal(out.Auth.TokenPolicies, []string{oidcRole}) || len(out.Auth.IdentityPolicies) > 0 {
+		return refuse(errUnexpectedPolicies)
+	}
+	if out.Auth.NumUses != tokenUses {
+		return refuse(fmt.Errorf("%w: the login token allows %d uses, and an approval spends exactly %d",
+			errRoleMismatch, out.Auth.NumUses, tokenUses))
 	}
 	return out.Auth.ClientToken, nil
 }
@@ -208,9 +222,10 @@ func (v *vaultClient) do(ctx context.Context, method, path, token string, hdr ht
 		}
 		return fmt.Errorf("vault %s %s: %w", method, strings.SplitN(path, "?", 2)[0], err)
 	}
-	// Drained before closing, so the connection can be reused.
+	// Drained before closing, so the connection can be reused - up to a
+	// bound, since a body that large is not one to wait for.
 	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
 	}()
 

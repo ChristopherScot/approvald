@@ -497,6 +497,20 @@ func encodeVaultDecideResponse(response VaultDecideRes, w http.ResponseWriter) e
 
 		return nil
 
+	case *VaultDecideInternalServerError:
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(500)
+
+		writer := w
+		if closer, ok := response.Data.(io.Closer); ok {
+			defer closer.Close()
+		}
+		if _, err := io.Copy(writer, response); err != nil {
+			return errors.Wrap(err, "write")
+		}
+
+		return nil
+
 	case *VaultDecideBadGateway:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(502)

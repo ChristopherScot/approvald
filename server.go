@@ -148,15 +148,18 @@ func (svc service) VaultDecide(ctx context.Context, p api.VaultDecideParams) (ap
 	if login != nil {
 		return &api.VaultDecideSeeOther{Location: login.redirect, SetCookie: login.cookie}, nil
 	}
+	body := strings.NewReader(pg.render())
 	switch pg.code {
 	case http.StatusNotFound:
-		return &api.VaultDecideNotFound{Data: strings.NewReader(pg.render())}, nil
+		return &api.VaultDecideNotFound{Data: body}, nil
 	case http.StatusGone:
-		return &api.VaultDecideGone{Data: strings.NewReader(pg.render())}, nil
+		return &api.VaultDecideGone{Data: body}, nil
+	case http.StatusInternalServerError:
+		return &api.VaultDecideInternalServerError{Data: body}, nil
 	case http.StatusBadGateway:
-		return &api.VaultDecideBadGateway{Data: strings.NewReader(pg.render())}, nil
+		return &api.VaultDecideBadGateway{Data: body}, nil
 	}
-	return &api.VaultDecideOK{Data: strings.NewReader(pg.render())}, nil
+	return &api.VaultDecideOK{Data: body}, nil
 }
 
 func (svc service) VaultCallback(ctx context.Context, p api.VaultCallbackParams) (api.VaultCallbackRes, error) {

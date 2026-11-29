@@ -162,11 +162,12 @@ type vaultRequest struct {
 
 	status    vaultStatus
 	decidedAt time.Time
-	// deadline is when the current state lapses: for an open request,
-	// the end of the time to approve it; for a read that succeeded, when
-	// Vault expires its wrapping token. Zero for a state that does not
-	// lapse.
-	deadline time.Time
+	// approveBy ends the time to approve or deny. It matters only while
+	// the request is open.
+	approveBy time.Time
+	// wrapExpires is when Vault expires a successful read's wrapping
+	// token, after which it is not handed over.
+	wrapExpires time.Time
 	// Set when approve starts a login. Vault checks the nonce; the
 	// callback checks the browser presents loginSecret in its cookie.
 	state       string
@@ -190,15 +191,22 @@ func (r *vaultRequest) describe() string {
 		r.path)
 }
 
-func (r *vaultRequest) lapsed(now time.Time) bool {
-	return !r.deadline.IsZero() && now.After(r.deadline)
+// expired reports whether an open request's time to approve has passed.
+func (r *vaultRequest) expired(now time.Time) bool {
+	return r.status.open() && now.After(r.approveBy)
+}
+
+// wrapLapsed reports whether a successful read's wrapping token has
+// expired in Vault.
+func (r *vaultRequest) wrapLapsed(now time.Time) bool {
+	return r.status == statusDone && r.kind == kindRead && now.After(r.wrapExpires)
 }
 
 func (r *vaultRequest) collectable(now time.Time) bool {
 	if r.status.decided() {
 		return now.Sub(r.decidedAt) > retainAfterDecision
 	}
-	return now.Sub(r.createdAt) > requestTTL+retainAfterDecision
+	return now.Sub(r.approveBy) > retainAfterDecision
 }
 
 type vaultStore struct {
@@ -226,7 +234,7 @@ func (s *vaultStore) byCapability(id, token string) (*vaultRequest, error) {
 	if !ok || subtle.ConstantTimeCompare([]byte(r.token), []byte(token)) != 1 {
 		return nil, errUnknown
 	}
-	if r.lapsed(s.now()) {
+	if r.expired(s.now()) {
 		return nil, errExpired
 	}
 	return r, nil
@@ -297,7 +305,7 @@ func (s *vaultStore) claim(state, loginSecret string) (vaultRequest, error) {
 	if r == nil || r.status != statusLoggingIn {
 		return vaultRequest{}, errUnknownLogin
 	}
-	if r.lapsed(s.now()) {
+	if r.expired(s.now()) {
 		return vaultRequest{}, errExpired
 	}
 	if subtle.ConstantTimeCompare([]byte(r.loginSecret), []byte(loginSecret)) != 1 {
@@ -306,19 +314,21 @@ func (s *vaultStore) claim(state, loginSecret string) (vaultRequest, error) {
 		s.decide(r, statusFailed)
 		return vaultRequest{}, errWrongBrowser
 	}
-	r.status, r.deadline = statusWorking, time.Time{}
+	r.status = statusWorking
 	return *r, nil
 }
 
 // succeed records a claimed request's success. A read's wrapping token
-// is held until collected, or until Vault expires it.
-func (s *vaultStore) succeed(id, wrapToken string) {
+// is held until collected, or until Vault expires it: readWrapTTL from
+// wrappedAt, taken before the read, since Vault starts the clock when it
+// answers rather than when this records it.
+func (s *vaultStore) succeed(id, wrapToken string, wrappedAt time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r := s.m[id]; r != nil {
 		s.decide(r, statusDone)
 		if r.kind == kindRead {
-			r.wrapToken, r.deadline = wrapToken, r.decidedAt.Add(readWrapTTL)
+			r.wrapToken, r.wrapExpires = wrapToken, wrappedAt.Add(readWrapTTL)
 		}
 	}
 }
@@ -335,7 +345,7 @@ func (s *vaultStore) fail(id, message string) {
 
 // decide moves a request to an outcome. The caller holds s.mu.
 func (s *vaultStore) decide(r *vaultRequest, status vaultStatus) {
-	r.status, r.decidedAt, r.deadline = status, s.now(), time.Time{}
+	r.status, r.decidedAt = status, s.now()
 }
 
 // collect reports a request's state to its requester. A read's wrapping
@@ -348,12 +358,12 @@ func (s *vaultStore) collect(id, collectToken string) (*api.VaultResult, error) 
 	if !ok || subtle.ConstantTimeCompare([]byte(r.collectToken), []byte(collectToken)) != 1 {
 		return nil, errUnknown
 	}
-	lapsed := r.lapsed(s.now())
+	now := s.now()
 	res := &api.VaultResult{}
 	switch {
-	case r.status.open() && lapsed:
+	case r.expired(now):
 		res.Status = api.VaultResultStatusExpired
-	case r.status == statusDone && r.kind == kindRead && lapsed:
+	case r.wrapLapsed(now):
 		// Vault has expired the wrapping token; handing it over would only
 		// make the requester's unwrap fail in a way that looks like theft.
 		res.Status = api.VaultResultStatusFailed
@@ -361,7 +371,7 @@ func (s *vaultStore) collect(id, collectToken string) (*api.VaultResult, error) 
 	case r.status == statusDone && r.kind == kindRead:
 		res.Status = api.VaultResultStatusDone
 		res.WrapToken = api.NewOptString(r.wrapToken)
-		r.wrapToken, r.status, r.deadline = "", statusCollected, time.Time{}
+		r.wrapToken, r.status = "", statusCollected
 	case r.status == statusDone:
 		res.Status = api.VaultResultStatusDone
 	case r.status == statusCollected:
@@ -448,7 +458,7 @@ func (s *server) createVaultRequest(kind vaultKind, rawPath, field string, forma
 		}
 	}
 	r.createdAt = s.vaultStore.now()
-	r.deadline = r.createdAt.Add(requestTTL)
+	r.approveBy = r.createdAt.Add(requestTTL)
 	s.vaultStore.add(r)
 	slog.Info("vault request registered", "id", r.id, "kind", kind, "path", path.String())
 
@@ -552,8 +562,7 @@ func (s *server) vaultCallback(ctx context.Context, state, code, loginError, log
 
 	// Detached from the request: once the login code is spent, giving up
 	// because the browser went away would strand a live token.
-	ctx = context.WithoutCancel(ctx)
-	opCtx, cancel := context.WithTimeout(ctx, vaultCallbackTimeout)
+	opCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), vaultCallbackTimeout)
 	defer cancel()
 
 	token, err := s.vault.login(opCtx, state, code, r.clientNonce)
@@ -562,10 +571,16 @@ func (s *server) vaultCallback(ctx context.Context, state, code, loginError, log
 		slog.Error("vault login carried extra policies; refused", "id", r.id, "err", err)
 		return fail(http.StatusOK, "The Vault login carried more access than the approvald policy, so it was revoked unused. Check for identity policies on your Vault entity or its groups.")
 	}
+	if errors.Is(err, errRoleMismatch) {
+		slog.Error("vault login refused", "id", r.id, "err", err)
+		return fail(http.StatusOK, "The Vault role approvald does not match what this approvald expects, so the login was revoked unused. Re-run bootstrap/vault-policies.sh, or update approvald.")
+	}
 	if err != nil {
 		slog.Error("vault login", "id", r.id, "err", err)
 		return fail(http.StatusBadGateway, "Vault did not accept the login, so nothing was read or written.")
 	}
+	// The request's own context: revoke detaches it and sets its own
+	// deadline, so it runs even after the browser has gone.
 	defer func() {
 		if err := s.vault.revoke(ctx, token); err != nil {
 			// Not fatal: the role's tokens die within minutes anyway.
@@ -575,6 +590,7 @@ func (s *server) vaultCallback(ctx context.Context, state, code, loginError, log
 
 	switch r.kind {
 	case kindRead:
+		wrappedAt := s.vaultStore.now()
 		wrap, err := s.vault.readWrapped(opCtx, token, r.path)
 		switch {
 		case errors.Is(err, errNotFound):
@@ -585,7 +601,7 @@ func (s *server) vaultCallback(ctx context.Context, state, code, loginError, log
 			slog.Error("vault read", "id", r.id, "err", err)
 			return fail(http.StatusBadGateway, "The read failed.")
 		}
-		s.vaultStore.succeed(r.id, wrap)
+		s.vaultStore.succeed(r.id, wrap, wrappedAt)
 		slog.Info("vault read approved", "id", r.id, "path", r.path.String())
 		return page{http.StatusOK, "Approved",
 			fmt.Sprintf("%s is ready for the requester to collect, once. You can close this page.", r.path), ""}
@@ -604,7 +620,7 @@ func (s *server) vaultCallback(ctx context.Context, state, code, loginError, log
 			slog.Error("vault create", "id", r.id, "err", err)
 			return fail(http.StatusBadGateway, "The write failed.")
 		}
-		s.vaultStore.succeed(r.id, "")
+		s.vaultStore.succeed(r.id, "", time.Time{})
 		slog.Info("vault mint approved", "id", r.id, "path", r.path.String())
 		return page{http.StatusOK, "Created",
 			fmt.Sprintf("Created %s with a generated %q. The value was not shown to anyone. You can close this page.",
