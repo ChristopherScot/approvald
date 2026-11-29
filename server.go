@@ -110,7 +110,7 @@ func (svc service) Register(_ context.Context, req *api.RegisterReq) (api.Regist
 func (svc service) CreateVaultRequest(_ context.Context, req *api.CreateVaultRequestReq) (api.CreateVaultRequestRes, error) {
 	reg, err := svc.s.createVaultRequest(vaultKind(req.Kind), req.Path,
 		req.Field.Or(""), valueFormat(req.Format.Or("")))
-	var bad errBadVaultRequest
+	var bad *badRequestError
 	if errors.As(err, &bad) {
 		return &api.CreateVaultRequestBadRequest{Message: bad.msg}, nil
 	}
@@ -144,9 +144,9 @@ func (svc service) VaultConfirm(_ context.Context, p api.VaultConfirmParams) (ap
 }
 
 func (svc service) VaultDecide(ctx context.Context, p api.VaultDecideParams) (api.VaultDecideRes, error) {
-	ok, pg := svc.s.vaultDecide(ctx, p.ID, p.Token, string(p.Verb))
-	if ok != nil {
-		return &api.VaultDecideSeeOther{Location: ok.redirect, SetCookie: ok.cookie}, nil
+	login, pg := svc.s.vaultDecide(ctx, p.ID, p.Token, string(p.Verb))
+	if login != nil {
+		return &api.VaultDecideSeeOther{Location: login.redirect, SetCookie: login.cookie}, nil
 	}
 	switch pg.code {
 	case http.StatusNotFound:
@@ -159,15 +159,22 @@ func (svc service) VaultDecide(ctx context.Context, p api.VaultDecideParams) (ap
 	return &api.VaultDecideOK{Data: strings.NewReader(pg.render())}, nil
 }
 
-func (svc service) VaultCallback(_ context.Context, p api.VaultCallbackParams) (api.VaultCallbackRes, error) {
-	pg := svc.s.vaultCallback(p.State.Or(""), p.Code.Or(""), p.Error.Or(""), p.ApprovaldLogin.Or(""))
+func (svc service) VaultCallback(ctx context.Context, p api.VaultCallbackParams) (api.VaultCallbackRes, error) {
+	pg := svc.s.vaultCallback(ctx, p.State.Or(""), p.Code.Or(""), p.Error.Or(""), p.ApprovaldLogin.Or(""))
+	body := strings.NewReader(pg.render())
 	switch pg.code {
-	case http.StatusNotFound, http.StatusGone:
-		return &api.VaultCallbackNotFound{Data: strings.NewReader(pg.render())}, nil
-	case http.StatusBadGateway, http.StatusInternalServerError:
-		return &api.VaultCallbackBadGateway{Data: strings.NewReader(pg.render())}, nil
+	case http.StatusForbidden:
+		return &api.VaultCallbackForbidden{Data: body}, nil
+	case http.StatusNotFound:
+		return &api.VaultCallbackNotFound{Data: body}, nil
+	case http.StatusGone:
+		return &api.VaultCallbackGone{Data: body}, nil
+	case http.StatusInternalServerError:
+		return &api.VaultCallbackInternalServerError{Data: body}, nil
+	case http.StatusBadGateway:
+		return &api.VaultCallbackBadGateway{Data: body}, nil
 	}
-	return &api.VaultCallbackOK{Data: strings.NewReader(pg.render())}, nil
+	return &api.VaultCallbackOK{Data: body}, nil
 }
 
 func (svc service) TapConfirm(_ context.Context, p api.TapConfirmParams) (api.TapConfirmRes, error) {

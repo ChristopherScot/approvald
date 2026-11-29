@@ -609,6 +609,54 @@ func (s VaultCallbackBadGateway) Read(p []byte) (n int, err error) {
 
 func (*VaultCallbackBadGateway) vaultCallbackRes() {}
 
+type VaultCallbackForbidden struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultCallbackForbidden) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultCallbackForbidden) vaultCallbackRes() {}
+
+type VaultCallbackGone struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultCallbackGone) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultCallbackGone) vaultCallbackRes() {}
+
+type VaultCallbackInternalServerError struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultCallbackInternalServerError) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultCallbackInternalServerError) vaultCallbackRes() {}
+
 type VaultCallbackNotFound struct {
 	Data io.Reader
 }

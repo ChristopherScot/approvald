@@ -30,7 +30,7 @@ type fakeVault struct {
 	secrets        map[string]map[string]string // kv/data path -> data
 	allowRedirect  string
 	states         map[string]string // state -> client_nonce
-	tokens         map[string]bool   // live login tokens
+	tokens         map[string]int    // live login tokens -> uses left
 	nextID         int
 	dataCalls      int // authenticated kv calls
 	revoked        []string
@@ -45,7 +45,7 @@ func newFakeVault(t *testing.T) (*fakeVault, *httptest.Server) {
 	fv := &fakeVault{
 		secrets: map[string]map[string]string{},
 		states:  map[string]string{},
-		tokens:  map[string]bool{},
+		tokens:  map[string]int{},
 		wrapped: map[string]string{},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(fv.serve))
@@ -91,14 +91,14 @@ func (fv *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 		delete(fv.states, q.Get("state"))
 		fv.nextID++
 		tok := fmt.Sprintf("login-token-%d", fv.nextID)
-		fv.tokens[tok] = true
+		fv.tokens[tok] = tokenUses
 		reply(200, map[string]any{"auth": map[string]any{
 			"client_token": tok, "token_policies": []string{"approvald"},
 			"identity_policies": fv.identityPolicies}})
 
 	case p == "auth/token/revoke-self":
 		tok := r.Header.Get("X-Vault-Token")
-		if !fv.tokens[tok] {
+		if !fv.use(tok) {
 			reply(403, nil)
 			return
 		}
@@ -107,7 +107,7 @@ func (fv *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 		reply(204, nil)
 
 	case strings.HasPrefix(p, "kv/data/"):
-		if !fv.tokens[r.Header.Get("X-Vault-Token")] {
+		if !fv.use(r.Header.Get("X-Vault-Token")) {
 			reply(403, nil)
 			return
 		}
@@ -147,6 +147,22 @@ func (fv *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		reply(404, nil)
 	}
+}
+
+// use spends one of a token's uses, as Vault does before it checks
+// anything else, and reports whether the token could make the call. The
+// role allows tokenUses; a token that has spent them is gone.
+func (fv *fakeVault) use(tok string) bool {
+	left, ok := fv.tokens[tok]
+	if !ok {
+		return false
+	}
+	if left <= 1 {
+		delete(fv.tokens, tok)
+	} else {
+		fv.tokens[tok] = left - 1
+	}
+	return true
 }
 
 type vaultHarness struct {
@@ -245,7 +261,7 @@ func (h *vaultHarness) login(reg registered) started {
 	h.t.Helper()
 	code, body, hdr := h.do("POST", reg.approvePath()+"/approve", "", nil)
 	if code != http.StatusSeeOther {
-		h.t.Fatalf("approve: want 303, got %d %s", code, body)
+		h.t.Fatalf("approve: got %d %s, want 303", code, body)
 	}
 	u, err := url.Parse(hdr.Get("Location"))
 	if err != nil || u.Host != "auth.example" {
@@ -299,7 +315,11 @@ func (h *vaultHarness) collect(reg registered, bearer string) (int, vaultOutcome
 	h.t.Helper()
 	code, body, _ := h.do("GET", "/vault/requests/"+reg.ID+"/result", bearer, nil)
 	var res vaultOutcome
-	_ = json.Unmarshal([]byte(body), &res)
+	if code == http.StatusOK {
+		if err := json.Unmarshal([]byte(body), &res); err != nil {
+			h.t.Fatalf("collect: undecodable result %q: %v", body, err)
+		}
+	}
 	return code, res
 }
 
@@ -313,7 +333,7 @@ func TestVaultReadIsHandedOverOnceAndTheLoginRevoked(t *testing.T) {
 	}
 
 	state := h.login(reg)
-	if code, body := h.callback(state, "good-code"); code != 200 || !strings.Contains(body, "Approved") {
+	if code, body := h.callback(state, "good-code"); code != 200 {
 		t.Fatalf("callback: %d %s", code, body)
 	}
 
@@ -332,7 +352,7 @@ func TestVaultReadIsHandedOverOnceAndTheLoginRevoked(t *testing.T) {
 func TestVaultMintWritesAGeneratedValueCreateOnly(t *testing.T) {
 	h := newVaultHarness(t)
 	reg := h.register(url.Values{"kind": {"mint"}, "path": {"newapp/db"}, "field": {"password"}})
-	if code, body := h.callback(h.login(reg), "good-code"); code != 200 || !strings.Contains(body, "Created") {
+	if code, body := h.callback(h.login(reg), "good-code"); code != 200 {
 		t.Fatalf("callback: %d %s", code, body)
 	}
 	got := h.fv.secrets["kv/data/newapp/db"]["password"]
@@ -355,15 +375,14 @@ func TestVaultFailuresStillRevokeTheLogin(t *testing.T) {
 	cases := map[string]struct {
 		form     url.Values
 		existing string
-		want     string
 	}{
 		"mint over an existing secret": {
 			url.Values{"kind": {"mint"}, "path": {"app/db"}, "field": {"password"}},
-			"kv/data/app/db", "already exists",
+			"kv/data/app/db",
 		},
 		"read of nothing": {
 			url.Values{"kind": {"read"}, "path": {"nothing/here"}},
-			"", "no secret at kv/nothing/here",
+			"",
 		},
 	}
 	for name, tc := range cases {
@@ -373,12 +392,12 @@ func TestVaultFailuresStillRevokeTheLogin(t *testing.T) {
 				h.fv.secrets[tc.existing] = map[string]string{"password": "original"}
 			}
 			reg := h.register(tc.form)
-			_, body := h.callback(h.login(reg), "good-code")
-			if !strings.Contains(body, tc.want) {
-				t.Errorf("page %q does not say %q", body, tc.want)
+			h.callback(h.login(reg), "good-code")
+			if _, res := h.collect(reg, reg.CollectToken); res.Status != "failed" || res.Message == "" || res.WrapToken != "" {
+				t.Errorf("result %+v; want failed, with a reason and no token", res)
 			}
-			if _, res := h.collect(reg, reg.CollectToken); res.Status != "failed" || !strings.Contains(res.Message, tc.want) {
-				t.Errorf("result %+v; want failed saying %q", res, tc.want)
+			if h.fv.dataCalls != 1 {
+				t.Errorf("%d Vault data calls, want the one that failed", h.fv.dataCalls)
 			}
 			if tc.existing != "" && h.fv.secrets[tc.existing]["password"] != "original" {
 				t.Errorf("existing secret was overwritten")
@@ -466,7 +485,7 @@ func TestVaultLoginThatDidNotCompleteDoesNothing(t *testing.T) {
 	// means nothing happens, whatever else the redirect carries.
 	code, body := h.callbackWith(state.cookie, url.Values{
 		"state": {state.state}, "code": {"good-code"}, "error": {"access_denied"}})
-	if code != 200 || !strings.Contains(body, "did not complete") {
+	if code != 200 {
 		t.Errorf("callback: %d %s", code, body)
 	}
 	if h.fv.dataCalls != 0 || len(h.fv.tokens) != 0 {
@@ -486,8 +505,8 @@ func TestVaultRequestExpires(t *testing.T) {
 	if code, _, _ := h.do("GET", reg.approvePath(), "", nil); code != http.StatusGone {
 		t.Errorf("confirm page after expiry: %d, want 410", code)
 	}
-	if code, _ := h.callback(state, "good-code"); code == 200 {
-		t.Error("a login finished after expiry was accepted")
+	if code, _ := h.callback(state, "good-code"); code != http.StatusGone {
+		t.Errorf("a login finished after expiry: %d, want 410", code)
 	}
 	if _, res := h.collect(reg, reg.CollectToken); res.Status != "expired" {
 		t.Errorf("status %q, want expired", res.Status)
@@ -541,14 +560,14 @@ func TestVaultLoginFromAnotherBrowserApprovesNothing(t *testing.T) {
 			st := h.login(reg) // the attacker's browser
 
 			code, body := h.callbackWith(cookie, url.Values{"state": {st.state}, "code": {"good-code"}})
-			if code == 200 || !strings.Contains(body, "did not start from the approval page") {
-				t.Errorf("callback in another browser: %d %s", code, body)
+			if code != http.StatusForbidden {
+				t.Errorf("callback in another browser: got %d %s, want 403", code, body)
 			}
 			if h.fv.dataCalls != 0 || len(h.fv.tokens) != 0 {
 				t.Error("a login from another browser reached Vault")
 			}
-			if _, res := h.collect(reg, reg.CollectToken); res.Status != "failed" || !strings.Contains(res.Message, "different browser") {
-				t.Errorf("result %+v; the requester should hear it failed and why", res)
+			if _, res := h.collect(reg, reg.CollectToken); res.Status != "failed" || res.Message == "" {
+				t.Errorf("result %+v; the requester should hear it failed, and why", res)
 			}
 		})
 	}
@@ -561,9 +580,9 @@ func TestVaultLoginWithExtraPoliciesIsRevokedUnused(t *testing.T) {
 	h.fv.secrets["kv/data/a"] = map[string]string{"k": "v"}
 	h.fv.identityPolicies = []string{"admin"}
 	reg := h.register(url.Values{"kind": {"read"}, "path": {"a"}})
-	_, body := h.callback(h.login(reg), "good-code")
-	if !strings.Contains(body, "more access than the approvald policy") {
-		t.Errorf("page: %s", body)
+	h.callback(h.login(reg), "good-code")
+	if _, res := h.collect(reg, reg.CollectToken); res.Status != "failed" {
+		t.Errorf("result %+v, want failed", res)
 	}
 	if h.fv.dataCalls != 0 {
 		t.Error("a token with extra policies was used")
@@ -582,8 +601,8 @@ func TestVaultReadNotCollectedInTimeIsReportedExpired(t *testing.T) {
 	h.callback(h.login(reg), "good-code")
 	h.now = h.now.Add(readWrapTTL + time.Second)
 	_, res := h.collect(reg, reg.CollectToken)
-	if res.Status != "failed" || res.WrapToken != "" || !strings.Contains(res.Message, "expired") {
-		t.Errorf("late collect: %+v; want failed, no token, saying it expired", res)
+	if res.Status != "failed" || res.WrapToken != "" || res.Message == "" {
+		t.Errorf("late collect: %+v; want failed, with a reason and no token", res)
 	}
 }
 

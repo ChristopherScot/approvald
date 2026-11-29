@@ -306,7 +306,22 @@ paths:
           content:
             text/html:
               schema: { type: string }
+        '403':
+          description: The login did not start in this browser, so nothing was done.
+          content:
+            text/html:
+              schema: { type: string }
         '404':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+        '410':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+        '500':
           description: An explanation for a person.
           content:
             text/html:

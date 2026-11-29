@@ -47,10 +47,6 @@ const (
 	// in it - that is bounded by requestTTL.
 	vaultCallbackTimeout = 15 * time.Second
 
-	// The revoke gets a deadline of its own, so a slow login and operation
-	// cannot use up the time it needs.
-	vaultRevokeTimeout = 5 * time.Second
-
 	// The cookie that binds a login to the browser that pressed approve.
 	loginCookie = "approvald_login"
 )
@@ -128,8 +124,8 @@ func (f valueFormat) describe() string {
 	return "32-byte random value (hex)"
 }
 
-// vaultStatus is where a request is. awaiting, loggingIn and working
-// all read as "pending" to the requester.
+// vaultStatus is where a request is. The requester sees awaiting,
+// loggingIn and working all as "pending".
 type vaultStatus string
 
 const (
@@ -142,6 +138,10 @@ const (
 	statusFailed    vaultStatus = "failed"
 )
 
+// open reports whether the person can still approve or deny.
+func (s vaultStatus) open() bool { return s == statusAwaiting || s == statusLoggingIn }
+
+// decided reports whether the request has its final outcome.
 func (s vaultStatus) decided() bool {
 	switch s {
 	case statusDone, statusCollected, statusDenied, statusFailed:
@@ -162,6 +162,11 @@ type vaultRequest struct {
 
 	status    vaultStatus
 	decidedAt time.Time
+	// deadline is when the current state lapses: for an open request,
+	// the end of the time to approve it; for a read that succeeded, when
+	// Vault expires its wrapping token. Zero for a state that does not
+	// lapse.
+	deadline time.Time
 	// Set when approve starts a login. Vault checks the nonce; the
 	// callback checks the browser presents loginSecret in its cookie.
 	state       string
@@ -185,9 +190,8 @@ func (r *vaultRequest) describe() string {
 		r.path)
 }
 
-// expired reports whether the request can no longer be approved.
-func (r *vaultRequest) expired(now time.Time) bool {
-	return !r.status.decided() && r.status != statusWorking && now.Sub(r.createdAt) > requestTTL
+func (r *vaultRequest) lapsed(now time.Time) bool {
+	return !r.deadline.IsZero() && now.After(r.deadline)
 }
 
 func (r *vaultRequest) collectable(now time.Time) bool {
@@ -222,7 +226,7 @@ func (s *vaultStore) byCapability(id, token string) (*vaultRequest, error) {
 	if !ok || subtle.ConstantTimeCompare([]byte(r.token), []byte(token)) != 1 {
 		return nil, errUnknown
 	}
-	if r.expired(s.now()) {
+	if r.lapsed(s.now()) {
 		return nil, errExpired
 	}
 	return r, nil
@@ -249,7 +253,7 @@ func (s *vaultStore) startLogin(id, token, state, clientNonce, loginSecret strin
 	if err != nil {
 		return err
 	}
-	if r.status != statusAwaiting && r.status != statusLoggingIn {
+	if !r.status.open() {
 		return errAlreadyDecided
 	}
 	delete(s.byState, r.state)
@@ -265,11 +269,12 @@ func (s *vaultStore) deny(id, token string) error {
 	if err != nil {
 		return err
 	}
-	if r.status != statusAwaiting && r.status != statusLoggingIn {
+	if !r.status.open() {
 		return errAlreadyDecided
 	}
 	delete(s.byState, r.state)
-	r.status, r.decidedAt, r.state = statusDenied, s.now(), ""
+	r.state = ""
+	s.decide(r, statusDenied)
 	return nil
 }
 
@@ -292,36 +297,50 @@ func (s *vaultStore) claim(state, loginSecret string) (vaultRequest, error) {
 	if r == nil || r.status != statusLoggingIn {
 		return vaultRequest{}, errUnknownLogin
 	}
-	if r.expired(s.now()) {
+	if r.lapsed(s.now()) {
 		return vaultRequest{}, errExpired
 	}
 	if subtle.ConstantTimeCompare([]byte(r.loginSecret), []byte(loginSecret)) != 1 {
-		r.status, r.decidedAt = statusFailed, s.now()
+		slog.Warn("vault login returned to a browser that did not start it", "id", r.id)
 		r.message = "The login came back in a different browser from the one that pressed approve, so nothing was done. Someone may have tried to get an approval without the request being seen."
-		return *r, errWrongBrowser
+		s.decide(r, statusFailed)
+		return vaultRequest{}, errWrongBrowser
 	}
-	r.status = statusWorking
+	r.status, r.deadline = statusWorking, time.Time{}
 	return *r, nil
 }
 
-// finish records the outcome of a claimed request.
-func (s *vaultStore) finish(id, wrapToken, failure string) {
+// succeed records a claimed request's success. A read's wrapping token
+// is held until collected, or until Vault expires it.
+func (s *vaultStore) succeed(id, wrapToken string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := s.m[id]
-	if r == nil {
-		return
+	if r := s.m[id]; r != nil {
+		s.decide(r, statusDone)
+		if r.kind == kindRead {
+			r.wrapToken, r.deadline = wrapToken, r.decidedAt.Add(readWrapTTL)
+		}
 	}
-	r.decidedAt = s.now()
-	if failure != "" {
-		r.status, r.message = statusFailed, failure
-		return
-	}
-	r.status, r.wrapToken = statusDone, wrapToken
 }
 
-// collect reports a request's state to its requester, handing over a
-// read's wrapping token exactly once.
+// fail records why a claimed request did not happen.
+func (s *vaultStore) fail(id, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.m[id]; r != nil {
+		r.message = message
+		s.decide(r, statusFailed)
+	}
+}
+
+// decide moves a request to an outcome. The caller holds s.mu.
+func (s *vaultStore) decide(r *vaultRequest, status vaultStatus) {
+	r.status, r.decidedAt, r.deadline = status, s.now(), time.Time{}
+}
+
+// collect reports a request's state to its requester. A read's wrapping
+// token is handed over exactly once; that handover is the only change
+// collecting makes.
 func (s *vaultStore) collect(id, collectToken string) (*api.VaultResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -329,21 +348,20 @@ func (s *vaultStore) collect(id, collectToken string) (*api.VaultResult, error) 
 	if !ok || subtle.ConstantTimeCompare([]byte(r.collectToken), []byte(collectToken)) != 1 {
 		return nil, errUnknown
 	}
+	lapsed := r.lapsed(s.now())
 	res := &api.VaultResult{}
 	switch {
-	case r.expired(s.now()):
+	case r.status.open() && lapsed:
 		res.Status = api.VaultResultStatusExpired
-	case r.status == statusDone && r.wrapToken != "" && s.now().Sub(r.decidedAt) > readWrapTTL:
-		// Vault has already expired it; handing it over would only make
-		// the requester's unwrap fail in a way that looks like theft.
-		r.wrapToken, r.status = "", statusFailed
-		r.message = "Approved, but not collected within " + readWrapTTL.String() + ", so the wrapped secret expired. Ask again."
+	case r.status == statusDone && r.kind == kindRead && lapsed:
+		// Vault has expired the wrapping token; handing it over would only
+		// make the requester's unwrap fail in a way that looks like theft.
 		res.Status = api.VaultResultStatusFailed
-		res.Message = api.NewOptString(r.message)
-	case r.status == statusDone && r.wrapToken != "":
+		res.Message = api.NewOptString("Approved, but not collected within " + readWrapTTL.String() + ", so the wrapped secret expired. Ask again.")
+	case r.status == statusDone && r.kind == kindRead:
 		res.Status = api.VaultResultStatusDone
 		res.WrapToken = api.NewOptString(r.wrapToken)
-		r.wrapToken, r.status = "", statusCollected
+		r.wrapToken, r.status, r.deadline = "", statusCollected, time.Time{}
 	case r.status == statusDone:
 		res.Status = api.VaultResultStatusDone
 	case r.status == statusCollected:
@@ -387,34 +405,40 @@ func (s *vaultStore) reap() {
 var (
 	errAlreadyDecided = &userError{http.StatusGone, "Already decided", "This request was already decided."}
 	errUnknownLogin   = &userError{http.StatusNotFound, "Not found", "This login does not belong to a pending request. Open the approval link again."}
-	errWrongBrowser   = &userError{http.StatusNotFound, "Not approved",
+	// Forbidden rather than not found: the login is real, and the page
+	// says why it was refused.
+	errWrongBrowser = &userError{http.StatusForbidden, "Not approved",
 		"This login did not start from the approval page in this browser, so nothing was done. If you did not open an approval link just now, someone may have sent you this login."}
 )
 
-// errBadVaultRequest is a registration the service refuses, with a
-// message safe to return to the requester.
-type errBadVaultRequest struct{ msg string }
+// badRequestError is a registration the service refuses, with a message
+// safe to return to the requester.
+type badRequestError struct{ msg string }
 
-func (e errBadVaultRequest) Error() string { return e.msg }
+func (e *badRequestError) Error() string { return e.msg }
 
 // createVaultRequest registers a request and returns where to approve it.
 func (s *server) createVaultRequest(kind vaultKind, rawPath, field string, format valueFormat) (*api.VaultRequest, error) {
 	path, err := parseSecretPath(rawPath)
 	if err != nil {
-		return nil, errBadVaultRequest{err.Error()}
+		return nil, &badRequestError{err.Error()}
 	}
 	switch kind {
 	case kindMint:
 		if field == "" || len(field) > 64 || !isPlainName(field) {
-			return nil, errBadVaultRequest{"a mint needs a field: letters, digits, '.', '-' and '_'"}
+			return nil, &badRequestError{"a mint needs a field: letters, digits, '.', '-' and '_'"}
 		}
 		if format == "" {
 			format = formatHex32
 		}
 	case kindRead:
 		if field != "" || format != "" {
-			return nil, errBadVaultRequest{"field and format apply to a mint only; a read returns every field"}
+			return nil, &badRequestError{"field and format apply to a mint only; a read returns every field"}
 		}
+	default:
+		// The spec's enum admits only these two. Reaching here means that
+		// check is gone, and an unknown kind would be shown as a read.
+		return nil, fmt.Errorf("unknown request kind %q", kind)
 	}
 
 	r := &vaultRequest{kind: kind, path: path, field: field, format: format, status: statusAwaiting}
@@ -424,6 +448,7 @@ func (s *server) createVaultRequest(kind vaultKind, rawPath, field string, forma
 		}
 	}
 	r.createdAt = s.vaultStore.now()
+	r.deadline = r.createdAt.Add(requestTTL)
 	s.vaultStore.add(r)
 	slog.Info("vault request registered", "id", r.id, "kind", kind, "path", path.String())
 
@@ -441,7 +466,7 @@ func (s *server) vaultConfirmPage(id, token string) page {
 	if err != nil {
 		return errorPage(err)
 	}
-	if r.status != statusAwaiting && r.status != statusLoggingIn {
+	if !r.status.open() {
 		return errorPage(errAlreadyDecided)
 	}
 	base := fmt.Sprintf("/v/%s/%s/", url.PathEscape(id), url.PathEscape(token))
@@ -455,15 +480,18 @@ func (s *server) vaultConfirmPage(id, token string) page {
 	}
 }
 
-// approval is what pressing approve produces: where to send the
+// loginRedirect is what pressing approve produces: where to send the
 // browser, and the cookie that binds the login to it.
-type approval struct {
+type loginRedirect struct {
 	redirect string
 	cookie   string
 }
 
 // vaultDecide denies, or starts the login that approves.
-func (s *server) vaultDecide(ctx context.Context, id, token, verb string) (*approval, page) {
+//
+// It returns a redirect, or - when there is none to make - the page to
+// show instead.
+func (s *server) vaultDecide(ctx context.Context, id, token, verb string) (*loginRedirect, page) {
 	if verb == "deny" {
 		if err := s.vaultStore.deny(id, token); err != nil {
 			return nil, errorPage(err)
@@ -500,24 +528,21 @@ func (s *server) vaultDecide(ctx context.Context, id, token, verb string) (*appr
 		MaxAge: int(requestTTL.Seconds()), HttpOnly: true,
 		Secure: strings.HasPrefix(s.baseURL, "https://"), SameSite: http.SameSiteLaxMode,
 	}).String()
-	return &approval{redirect: authURL, cookie: cookie}, page{}
+	return &loginRedirect{redirect: authURL, cookie: cookie}, page{}
 }
 
 // vaultCallback finishes the login and performs the registered operation
 // with the resulting token, then revokes it.
-func (s *server) vaultCallback(state, code, loginError, loginSecret string) page {
+func (s *server) vaultCallback(ctx context.Context, state, code, loginError, loginSecret string) page {
 	if state == "" {
 		return errorPage(errUnknownLogin)
 	}
 	r, err := s.vaultStore.claim(state, loginSecret)
-	if errors.Is(err, errWrongBrowser) {
-		slog.Warn("vault login returned to a browser that did not start it", "id", r.id)
-	}
 	if err != nil {
 		return errorPage(err)
 	}
 	fail := func(status int, msg string) page {
-		s.vaultStore.finish(r.id, "", msg)
+		s.vaultStore.fail(r.id, msg)
 		slog.Info("vault request failed", "id", r.id, "reason", msg)
 		return page{status, "Not done", msg, ""}
 	}
@@ -525,14 +550,16 @@ func (s *server) vaultCallback(state, code, loginError, loginSecret string) page
 		return fail(http.StatusOK, "The Vault login did not complete, so nothing was read or written.")
 	}
 
-	// Not the request's context: once the login code is spent, giving up
+	// Detached from the request: once the login code is spent, giving up
 	// because the browser went away would strand a live token.
-	ctx, cancel := context.WithTimeout(context.Background(), vaultCallbackTimeout)
+	ctx = context.WithoutCancel(ctx)
+	opCtx, cancel := context.WithTimeout(ctx, vaultCallbackTimeout)
 	defer cancel()
 
-	token, err := s.vault.login(ctx, state, code, r.clientNonce)
+	token, err := s.vault.login(opCtx, state, code, r.clientNonce)
 	if errors.Is(err, errUnexpectedPolicies) {
-		slog.Error("vault login carried extra policies; refused", "id", r.id)
+		// err also says whether revoking the refused token failed.
+		slog.Error("vault login carried extra policies; refused", "id", r.id, "err", err)
 		return fail(http.StatusOK, "The Vault login carried more access than the approvald policy, so it was revoked unused. Check for identity policies on your Vault entity or its groups.")
 	}
 	if err != nil {
@@ -540,9 +567,7 @@ func (s *server) vaultCallback(state, code, loginError, loginSecret string) page
 		return fail(http.StatusBadGateway, "Vault did not accept the login, so nothing was read or written.")
 	}
 	defer func() {
-		rctx, rcancel := context.WithTimeout(context.Background(), vaultRevokeTimeout)
-		defer rcancel()
-		if err := s.vault.revokeSelf(rctx, token); err != nil {
+		if err := s.vault.revoke(ctx, token); err != nil {
 			// Not fatal: the role's tokens die within minutes anyway.
 			slog.Warn("revoking login token", "id", r.id, "err", err)
 		}
@@ -550,7 +575,7 @@ func (s *server) vaultCallback(state, code, loginError, loginSecret string) page
 
 	switch r.kind {
 	case kindRead:
-		wrap, err := s.vault.readWrapped(ctx, token, r.path)
+		wrap, err := s.vault.readWrapped(opCtx, token, r.path)
 		switch {
 		case errors.Is(err, errNotFound):
 			return fail(http.StatusOK, fmt.Sprintf("There is no secret at %s.", r.path))
@@ -560,7 +585,7 @@ func (s *server) vaultCallback(state, code, loginError, loginSecret string) page
 			slog.Error("vault read", "id", r.id, "err", err)
 			return fail(http.StatusBadGateway, "The read failed.")
 		}
-		s.vaultStore.finish(r.id, wrap, "")
+		s.vaultStore.succeed(r.id, wrap)
 		slog.Info("vault read approved", "id", r.id, "path", r.path.String())
 		return page{http.StatusOK, "Approved",
 			fmt.Sprintf("%s is ready for the requester to collect, once. You can close this page.", r.path), ""}
@@ -570,7 +595,7 @@ func (s *server) vaultCallback(state, code, loginError, loginSecret string) page
 		if err != nil {
 			return fail(http.StatusInternalServerError, "Could not generate a value.")
 		}
-		err = s.vault.create(ctx, token, r.path, map[string]string{r.field: value})
+		err = s.vault.create(opCtx, token, r.path, map[string]string{r.field: value})
 		switch {
 		case errors.Is(err, errRefused):
 			return fail(http.StatusOK, fmt.Sprintf(
@@ -579,7 +604,7 @@ func (s *server) vaultCallback(state, code, loginError, loginSecret string) page
 			slog.Error("vault create", "id", r.id, "err", err)
 			return fail(http.StatusBadGateway, "The write failed.")
 		}
-		s.vaultStore.finish(r.id, "", "")
+		s.vaultStore.succeed(r.id, "")
 		slog.Info("vault mint approved", "id", r.id, "path", r.path.String())
 		return page{http.StatusOK, "Created",
 			fmt.Sprintf("Created %s with a generated %q. The value was not shown to anyone. You can close this page.",

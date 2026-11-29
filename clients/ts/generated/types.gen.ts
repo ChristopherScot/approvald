@@ -405,9 +405,21 @@ export type VaultCallbackData = {
 
 export type VaultCallbackErrors = {
     /**
+     * The login did not start in this browser, so nothing was done.
+     */
+    403: string;
+    /**
      * An explanation for a person.
      */
     404: string;
+    /**
+     * An explanation for a person.
+     */
+    410: string;
+    /**
+     * An explanation for a person.
+     */
+    500: string;
     /**
      * An explanation for a person.
      */

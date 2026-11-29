@@ -55,6 +55,15 @@ const (
 	// A mint's write response is wrapped only because the policy demands
 	// wrapping on the whole path; nothing ever unwraps it.
 	mintWrapTTL = time.Minute
+
+	// tokenUses is the role's token_num_uses, which every approval spends
+	// exactly: the one operation, then the revoke. A third call with the
+	// token would make the revoke fail. The test fake enforces it.
+	tokenUses = 2
+
+	// The revoke gets a deadline of its own, so a slow login and operation
+	// cannot use up the time it needs.
+	revokeTimeout = 5 * time.Second
 )
 
 // wrapTTLHeader is a wrap TTL as Vault's header takes it, in seconds.
@@ -64,7 +73,7 @@ func wrapTTLHeader(d time.Duration) http.Header {
 
 var (
 	// errNotFound is Vault's 404. On a read it means no secret is there.
-	errNotFound = errors.New("not found")
+	errNotFound = errors.New("vault: not found")
 	// errRefused is Vault saying no to an authenticated call. For a mint
 	// that almost always means the secret already exists: the policy
 	// grants create, and writing an existing key needs update.
@@ -127,7 +136,9 @@ func (v *vaultClient) login(ctx context.Context, state, code, clientNonce string
 		return "", errors.New("login returned no token")
 	}
 	if !slices.Equal(out.Auth.TokenPolicies, []string{oidcRole}) || len(out.Auth.IdentityPolicies) > 0 {
-		_ = v.revokeSelf(ctx, out.Auth.ClientToken)
+		if err := v.revoke(ctx, out.Auth.ClientToken); err != nil {
+			return "", errors.Join(errUnexpectedPolicies, fmt.Errorf("revoking it: %w", err))
+		}
 		return "", errUnexpectedPolicies
 	}
 	return out.Auth.ClientToken, nil
@@ -157,8 +168,11 @@ func (v *vaultClient) create(ctx context.Context, token string, path secretPath,
 	return v.do(ctx, http.MethodPost, path.dataPath(), token, wrapTTLHeader(mintWrapTTL), body, nil)
 }
 
-// revokeSelf ends the login token's life now rather than at its TTL.
-func (v *vaultClient) revokeSelf(ctx context.Context, token string) error {
+// revoke ends a login token's life now rather than at its TTL, on a
+// deadline of its own: it must run even when the caller's has run out.
+func (v *vaultClient) revoke(ctx context.Context, token string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	defer cancel()
 	return v.do(ctx, http.MethodPost, "auth/token/revoke-self", token, nil, nil, nil)
 }
 
@@ -194,7 +208,11 @@ func (v *vaultClient) do(ctx context.Context, method, path, token string, hdr ht
 		}
 		return fmt.Errorf("vault %s %s: %w", method, strings.SplitN(path, "?", 2)[0], err)
 	}
-	defer resp.Body.Close()
+	// Drained before closing, so the connection can be reused.
+	defer func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}()
 
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
