@@ -189,26 +189,32 @@ func (svc service) VaultCallback(ctx context.Context, p api.VaultCallbackParams)
 
 func (svc service) TapConfirm(_ context.Context, p api.TapConfirmParams) (api.TapConfirmRes, error) {
 	pg := svc.s.confirmPage(p.Nonce, p.Token, string(p.Verb))
+	body := strings.NewReader(pg.render())
 	switch pg.code {
+	case http.StatusOK:
+		return &api.TapConfirmOK{Data: body}, nil
 	case http.StatusNotFound:
-		return &api.TapConfirmNotFound{Data: strings.NewReader(pg.render())}, nil
+		return &api.TapConfirmNotFound{Data: body}, nil
 	case http.StatusGone:
-		return &api.TapConfirmGone{Data: strings.NewReader(pg.render())}, nil
+		return &api.TapConfirmGone{Data: body}, nil
 	}
-	return &api.TapConfirmOK{Data: strings.NewReader(pg.render())}, nil
+	return nil, unmappedStatus("tapConfirm", pg.code)
 }
 
 func (svc service) Tap(_ context.Context, p api.TapParams) (api.TapRes, error) {
 	pg := svc.s.decide(p.Nonce, p.Token, string(p.Verb))
+	body := strings.NewReader(pg.render())
 	switch pg.code {
+	case http.StatusOK:
+		return &api.TapOK{Data: body}, nil
 	case http.StatusNotFound:
-		return &api.TapNotFound{Data: strings.NewReader(pg.render())}, nil
+		return &api.TapNotFound{Data: body}, nil
 	case http.StatusGone:
-		return &api.TapGone{Data: strings.NewReader(pg.render())}, nil
+		return &api.TapGone{Data: body}, nil
 	case http.StatusBadGateway:
-		return &api.TapBadGateway{Data: strings.NewReader(pg.render())}, nil
+		return &api.TapBadGateway{Data: body}, nil
 	}
-	return &api.TapOK{Data: strings.NewReader(pg.render())}, nil
+	return nil, unmappedStatus("tap", pg.code)
 }
 
 // NewError renders an error as the spec's Error schema, and logs it -
@@ -256,10 +262,9 @@ func (svc service) HandleRegisterToken(ctx context.Context, _ api.OperationName,
 	return ctx, nil
 }
 
-// unmappedStatus is a page whose status the operation's responses do
-// not list. Returned as an error, NewError logs it and answers 500 -
-// rather than the switch falling through to a 200 that reports success,
-// which is how a 500 once reached the browser as OK.
+// unmappedStatus is the error for a page whose status the operation's
+// responses do not list. NewError logs it and answers 500, so an
+// unlisted status cannot go out as a 200 reporting success.
 func unmappedStatus(op string, code int) error {
 	return fmt.Errorf("%s: page status %d is not in the spec's responses", op, code)
 }
