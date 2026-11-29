@@ -225,11 +225,12 @@ func (s *vaultStore) add(r *vaultRequest) {
 	s.m[r.id] = r
 }
 
-// pending finds the request an approve URL names, if the person can
-// still approve or deny it: errUnknown for an unknown id or the wrong
-// token - the same answer, so a caller cannot probe for ids - then
-// errExpired, then errAlreadyDecided. The caller holds s.mu.
-func (s *vaultStore) pending(id, token string) (*vaultRequest, error) {
+// openRequest finds the request an approve URL names, if it is still
+// open: errUnknown for an unknown id or the wrong token - the same
+// answer, so a caller cannot probe for ids; errExpired for one still
+// open past its time to approve; errAlreadyDecided for one decided,
+// however long ago. The caller holds s.mu.
+func (s *vaultStore) openRequest(id, token string) (*vaultRequest, error) {
 	r, ok := s.m[id]
 	if !ok || subtle.ConstantTimeCompare([]byte(r.token), []byte(token)) != 1 {
 		return nil, errUnknown
@@ -243,12 +244,12 @@ func (s *vaultStore) pending(id, token string) (*vaultRequest, error) {
 	return r, nil
 }
 
-// peekPending returns a copy of a pending request, for rendering or for
-// a check before calling Vault.
-func (s *vaultStore) peekPending(id, token string) (vaultRequest, error) {
+// peekOpen returns a copy of an open request, for rendering or for a
+// check before calling Vault.
+func (s *vaultStore) peekOpen(id, token string) (vaultRequest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, err := s.pending(id, token)
+	r, err := s.openRequest(id, token)
 	if err != nil {
 		return vaultRequest{}, err
 	}
@@ -261,7 +262,7 @@ func (s *vaultStore) peekPending(id, token string) (vaultRequest, error) {
 func (s *vaultStore) startLogin(id, token, state, clientNonce, loginSecret string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, err := s.pending(id, token)
+	r, err := s.openRequest(id, token)
 	if err != nil {
 		return err
 	}
@@ -274,7 +275,7 @@ func (s *vaultStore) startLogin(id, token, state, clientNonce, loginSecret strin
 func (s *vaultStore) deny(id, token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, err := s.pending(id, token)
+	r, err := s.openRequest(id, token)
 	if err != nil {
 		return err
 	}
@@ -476,7 +477,7 @@ func (s *server) createVaultRequest(kind vaultKind, rawPath, field string, forma
 
 // vaultConfirmPage shows the request and the two buttons.
 func (s *server) vaultConfirmPage(id, token string) page {
-	r, err := s.vaultStore.peekPending(id, token)
+	r, err := s.vaultStore.peekOpen(id, token)
 	if err != nil {
 		return errorPage(err)
 	}
@@ -513,7 +514,7 @@ func (s *server) vaultDecide(ctx context.Context, id, token, verb string) (*logi
 
 	// Check before calling Vault, so a dead or decided link says so
 	// without a round trip.
-	if _, err := s.vaultStore.peekPending(id, token); err != nil {
+	if _, err := s.vaultStore.peekOpen(id, token); err != nil {
 		return nil, errorPage(err)
 	}
 	clientNonce, err := randHex(16)

@@ -658,9 +658,10 @@ func TestVaultApprovingADecidedRequestDoesNotReachVault(t *testing.T) {
 	h.fv.secrets["kv/data/a"] = map[string]string{"k": "v"}
 	reg := h.register(url.Values{"kind": {"read"}, "path": {"a"}})
 	h.callback(h.login(reg), "good-code")
-	// nextID counts what the fake issues, auth_url states included: the
-	// assertion that catches a call to Vault. The 410 alone would pass
-	// without the check, since startLogin refuses a decided request too.
+	// The nextID comparison below is what catches a call to Vault: nextID
+	// counts everything the fake issues, auth_url states included. The 410
+	// alone would pass without vaultDecide's peekOpen check, since
+	// startLogin refuses a decided request too.
 	issued := h.fv.nextID
 
 	code, _, _ := h.do("POST", reg.approvePath()+"/approve", "", nil)
