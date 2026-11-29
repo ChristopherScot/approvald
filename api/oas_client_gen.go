@@ -22,12 +22,30 @@ func trimTrailingSlashes(u *url.URL) {
 
 // Invoker invokes operations described by OpenAPI v3 specification.
 type Invoker interface {
+	// CreateVaultRequest invokes createVaultRequest operation.
+	//
+	// Registers a request to read a secret, or to mint a new one, and returns the link a person opens to
+	// approve it. Approving means logging in to Vault through its OIDC role `approvald`; this service
+	// holds no Vault credential of its own, so nothing happens without that login.
+	//
+	// A read returns the secret response-wrapped, handed over once through the result endpoint. A mint
+	// generates the value here and writes it create-only: it never overwrites an existing secret.
+	//
+	// POST /vault/requests
+	CreateVaultRequest(ctx context.Context, request *CreateVaultRequestReq) (CreateVaultRequestRes, error)
 	// GetHealthz invokes getHealthz operation.
 	//
 	// Readiness and liveness.
 	//
 	// GET /healthz
 	GetHealthz(ctx context.Context) (*Health, error)
+	// GetVaultResult invokes getVaultResult operation.
+	//
+	// Polled by the requester with the collect_token it was given. A read's wrapping token is in exactly
+	// one response; every later poll reports `collected`.
+	//
+	// GET /vault/requests/{id}/result
+	GetVaultResult(ctx context.Context, params GetVaultResultParams) (GetVaultResultRes, error)
 	// Register invokes register operation.
 	//
 	// Called by the machine that wants approval, with a bearer token. Form-encoded rather than JSON
@@ -48,6 +66,26 @@ type Invoker interface {
 	//
 	// GET /d/{nonce}/{token}/{verb}
 	TapConfirm(ctx context.Context, params TapConfirmParams) (TapConfirmRes, error)
+	// VaultCallback invokes vaultCallback operation.
+	//
+	// A GET that acts, unlike the tap pages: it carries a single-use OIDC code that only a completed login
+	// produces, so a prefetcher replaying the URL gets nothing.
+	//
+	// GET /vault/callback
+	VaultCallback(ctx context.Context, params VaultCallbackParams) (VaultCallbackRes, error)
+	// VaultConfirm invokes vaultConfirm operation.
+	//
+	// Shows what was asked for - from the request as registered, never from anything in the link - with
+	// buttons that POST the decision.
+	//
+	// GET /v/{id}/{token}
+	VaultConfirm(ctx context.Context, params VaultConfirmParams) (VaultConfirmRes, error)
+	// VaultDecide invokes vaultDecide operation.
+	//
+	// Deny, or start the Vault login that approves.
+	//
+	// POST /v/{id}/{token}/{verb}
+	VaultDecide(ctx context.Context, params VaultDecideParams) (VaultDecideRes, error)
 }
 
 // Client implements OAS client.
@@ -89,6 +127,99 @@ func (c *Client) requestURL(ctx context.Context) *url.URL {
 		return c.serverURL
 	}
 	return u
+}
+
+// CreateVaultRequest invokes createVaultRequest operation.
+//
+// Registers a request to read a secret, or to mint a new one, and returns the link a person opens to
+// approve it. Approving means logging in to Vault through its OIDC role `approvald`; this service
+// holds no Vault credential of its own, so nothing happens without that login.
+//
+// A read returns the secret response-wrapped, handed over once through the result endpoint. A mint
+// generates the value here and writes it create-only: it never overwrites an existing secret.
+//
+// POST /vault/requests
+func (c *Client) CreateVaultRequest(ctx context.Context, request *CreateVaultRequestReq) (CreateVaultRequestRes, error) {
+	res, err := c.sendCreateVaultRequest(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendCreateVaultRequest(ctx context.Context, request *CreateVaultRequestReq) (res CreateVaultRequestRes, err error) {
+	// Validate request before sending.
+	if err := func() error {
+		if err := request.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return res, errors.Wrap(err, "validate")
+	}
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/vault/requests"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateVaultRequestRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityRegisterToken(ctx, CreateVaultRequestOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"RegisterToken\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	result, err := decodeCreateVaultRequestResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
 }
 
 // GetHealthz invokes getHealthz operation.
@@ -134,6 +265,102 @@ func (c *Client) sendGetHealthz(ctx context.Context) (res *Health, err error) {
 	return result, nil
 }
 
+// GetVaultResult invokes getVaultResult operation.
+//
+// Polled by the requester with the collect_token it was given. A read's wrapping token is in exactly
+// one response; every later poll reports `collected`.
+//
+// GET /vault/requests/{id}/result
+func (c *Client) GetVaultResult(ctx context.Context, params GetVaultResultParams) (GetVaultResultRes, error) {
+	res, err := c.sendGetVaultResult(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetVaultResult(ctx context.Context, params GetVaultResultParams) (res GetVaultResultRes, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/vault/requests/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/result"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityCollectToken(ctx, GetVaultResultOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"CollectToken\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	result, err := decodeGetVaultResultResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // Register invokes register operation.
 //
 // Called by the machine that wants approval, with a bearer token. Form-encoded rather than JSON
@@ -146,6 +373,15 @@ func (c *Client) Register(ctx context.Context, request *RegisterReq) (RegisterRe
 }
 
 func (c *Client) sendRegister(ctx context.Context, request *RegisterReq) (res RegisterRes, err error) {
+	// Validate request before sending.
+	if err := func() error {
+		if err := request.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return res, errors.Wrap(err, "validate")
+	}
 
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [1]string
@@ -406,6 +642,302 @@ func (c *Client) sendTapConfirm(ctx context.Context, params TapConfirmParams) (r
 	}()
 
 	result, err := decodeTapConfirmResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// VaultCallback invokes vaultCallback operation.
+//
+// A GET that acts, unlike the tap pages: it carries a single-use OIDC code that only a completed login
+// produces, so a prefetcher replaying the URL gets nothing.
+//
+// GET /vault/callback
+func (c *Client) VaultCallback(ctx context.Context, params VaultCallbackParams) (VaultCallbackRes, error) {
+	res, err := c.sendVaultCallback(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendVaultCallback(ctx context.Context, params VaultCallbackParams) (res VaultCallbackRes, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/vault/callback"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "state" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "state",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.State.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "code" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "code",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Code.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "error" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "error",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Error.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	cookie := uri.NewCookieEncoder(r)
+	{
+		// Encode "approvald_login" parameter.
+		cfg := uri.CookieParameterEncodingConfig{
+			Name:    "approvald_login",
+			Explode: true,
+		}
+
+		if err := cookie.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ApprovaldLogin.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode cookie")
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	result, err := decodeVaultCallbackResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// VaultConfirm invokes vaultConfirm operation.
+//
+// Shows what was asked for - from the request as registered, never from anything in the link - with
+// buttons that POST the decision.
+//
+// GET /v/{id}/{token}
+func (c *Client) VaultConfirm(ctx context.Context, params VaultConfirmParams) (VaultConfirmRes, error) {
+	res, err := c.sendVaultConfirm(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendVaultConfirm(ctx context.Context, params VaultConfirmParams) (res VaultConfirmRes, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/v/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/"
+	{
+		// Encode "token" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "token",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Token))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	result, err := decodeVaultConfirmResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// VaultDecide invokes vaultDecide operation.
+//
+// Deny, or start the Vault login that approves.
+//
+// POST /v/{id}/{token}/{verb}
+func (c *Client) VaultDecide(ctx context.Context, params VaultDecideParams) (VaultDecideRes, error) {
+	res, err := c.sendVaultDecide(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendVaultDecide(ctx context.Context, params VaultDecideParams) (res VaultDecideRes, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [6]string
+	pathParts[0] = "/v/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/"
+	{
+		// Encode "token" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "token",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Token))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/"
+	{
+		// Encode "verb" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "verb",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(string(params.Verb)))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[5] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	result, err := decodeVaultDecideResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

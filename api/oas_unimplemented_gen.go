@@ -13,12 +13,36 @@ type UnimplementedHandler struct{}
 
 var _ Handler = UnimplementedHandler{}
 
+// CreateVaultRequest implements createVaultRequest operation.
+//
+// Registers a request to read a secret, or to mint a new one, and returns the link a person opens to
+// approve it. Approving means logging in to Vault through its OIDC role `approvald`; this service
+// holds no Vault credential of its own, so nothing happens without that login.
+//
+// A read returns the secret response-wrapped, handed over once through the result endpoint. A mint
+// generates the value here and writes it create-only: it never overwrites an existing secret.
+//
+// POST /vault/requests
+func (UnimplementedHandler) CreateVaultRequest(ctx context.Context, req *CreateVaultRequestReq) (r CreateVaultRequestRes, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // GetHealthz implements getHealthz operation.
 //
 // Readiness and liveness.
 //
 // GET /healthz
 func (UnimplementedHandler) GetHealthz(ctx context.Context) (r *Health, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// GetVaultResult implements getVaultResult operation.
+//
+// Polled by the requester with the collect_token it was given. A read's wrapping token is in exactly
+// one response; every later poll reports `collected`.
+//
+// GET /vault/requests/{id}/result
+func (UnimplementedHandler) GetVaultResult(ctx context.Context, params GetVaultResultParams) (r GetVaultResultRes, _ error) {
 	return r, ht.ErrNotImplemented
 }
 
@@ -48,6 +72,35 @@ func (UnimplementedHandler) Tap(ctx context.Context, params TapParams) (r TapRes
 //
 // GET /d/{nonce}/{token}/{verb}
 func (UnimplementedHandler) TapConfirm(ctx context.Context, params TapConfirmParams) (r TapConfirmRes, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// VaultCallback implements vaultCallback operation.
+//
+// A GET that acts, unlike the tap pages: it carries a single-use OIDC code that only a completed login
+// produces, so a prefetcher replaying the URL gets nothing.
+//
+// GET /vault/callback
+func (UnimplementedHandler) VaultCallback(ctx context.Context, params VaultCallbackParams) (r VaultCallbackRes, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// VaultConfirm implements vaultConfirm operation.
+//
+// Shows what was asked for - from the request as registered, never from anything in the link - with
+// buttons that POST the decision.
+//
+// GET /v/{id}/{token}
+func (UnimplementedHandler) VaultConfirm(ctx context.Context, params VaultConfirmParams) (r VaultConfirmRes, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// VaultDecide implements vaultDecide operation.
+//
+// Deny, or start the Vault login that approves.
+//
+// POST /v/{id}/{token}/{verb}
+func (UnimplementedHandler) VaultDecide(ctx context.Context, params VaultDecideParams) (r VaultDecideRes, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

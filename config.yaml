@@ -13,6 +13,10 @@ env:
   BASE_URL: "https://approve.chrisscotmartin.com"
   NTFY_URL: "http://ntfy.ntfy.svc.cluster.local"
   RESPONSE_TOPIC: "approvals-resp"
+  # In-cluster, plain HTTP like every other Vault client here. approvald
+  # holds no Vault credential; it only relays logins and acts with the
+  # token one returns.
+  VAULT_ADDR: "http://vault.default.svc.cluster.local:8200"
 secrets:
   vaultPath: approvald/config
   keys:

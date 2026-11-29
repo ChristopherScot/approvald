@@ -5,3 +5,8 @@ bin/
 # gets committed on the first `git add -A`, and a multi-megabyte binary
 # in git history is not removable by a later .gitignore.
 /approvald
+
+# The TypeScript client compiles to clients/ts/dist before it is packed
+# for npm; neither the build nor its dependencies belong in git.
+clients/ts/dist/
+clients/ts/node_modules/
