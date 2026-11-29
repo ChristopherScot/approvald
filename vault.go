@@ -127,11 +127,12 @@ func (v *vaultClient) authURL(ctx context.Context, redirectURI, clientNonce stri
 	return out.Data.AuthURL, state, nil
 }
 
-// login completes the OIDC login and returns the resulting token - only
-// if it matches the approvald role this code was written against: the
-// approvald policy and nothing else (errUnexpectedPolicies otherwise),
-// and tokenUses uses (errRoleMismatch otherwise). A token refused either
-// way is revoked before login returns.
+// login completes the OIDC login and returns the resulting token, if it
+// matches the approvald role this code was written against: the approvald
+// policy only, with no identity policies (errUnexpectedPolicies
+// otherwise), and tokenUses uses (errRoleMismatch otherwise). It revokes
+// a token it refuses before returning; if that revoke fails, the failure
+// is joined to the refusal.
 func (v *vaultClient) login(ctx context.Context, state, code, clientNonce string) (string, error) {
 	q := url.Values{"state": {state}, "code": {code}, "client_nonce": {clientNonce}}
 	var out struct {
