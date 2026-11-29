@@ -246,6 +246,8 @@ type server struct {
 	respTopic     string
 	registerToken string
 	client        *http.Client
+	vaultStore    *vaultStore
+	vault         *vaultClient
 }
 
 func randHex(n int) (string, error) {

@@ -105,6 +105,88 @@ func (svc service) Register(_ context.Context, req *api.RegisterReq) (api.Regist
 	return reg, nil
 }
 
+// CreateVaultRequest registers a Vault read or mint. The bearer token
+// was checked by the generated security handler.
+func (svc service) CreateVaultRequest(_ context.Context, req *api.CreateVaultRequestReq) (api.CreateVaultRequestRes, error) {
+	reg, err := svc.s.createVaultRequest(vaultKind(req.Kind), req.Path,
+		req.Field.Or(""), valueFormat(req.Format.Or("")))
+	var bad *badRequestError
+	if errors.As(err, &bad) {
+		return &api.CreateVaultRequestBadRequest{Message: bad.msg}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return reg, nil
+}
+
+// GetVaultResult answers the requester. The collect token arrives in the
+// context from HandleCollectToken, because only the handler knows which
+// request it has to match.
+func (svc service) GetVaultResult(ctx context.Context, p api.GetVaultResultParams) (api.GetVaultResultRes, error) {
+	tok, _ := ctx.Value(collectTokenKey{}).(string)
+	res, err := svc.s.vaultStore.collect(p.ID, tok)
+	if err != nil {
+		return &api.GetVaultResultNotFound{Message: "no such request"}, nil
+	}
+	return res, nil
+}
+
+func (svc service) VaultConfirm(_ context.Context, p api.VaultConfirmParams) (api.VaultConfirmRes, error) {
+	pg := svc.s.vaultConfirmPage(p.ID, p.Token)
+	body := strings.NewReader(pg.render())
+	switch pg.code {
+	case http.StatusOK:
+		return &api.VaultConfirmOK{Data: body}, nil
+	case http.StatusNotFound:
+		return &api.VaultConfirmNotFound{Data: body}, nil
+	case http.StatusGone:
+		return &api.VaultConfirmGone{Data: body}, nil
+	}
+	return nil, unmappedStatus("vaultConfirm", pg.code)
+}
+
+func (svc service) VaultDecide(ctx context.Context, p api.VaultDecideParams) (api.VaultDecideRes, error) {
+	login, pg := svc.s.vaultDecide(ctx, p.ID, p.Token, string(p.Verb))
+	if login != nil {
+		return &api.VaultDecideSeeOther{Location: login.redirect, SetCookie: login.cookie}, nil
+	}
+	body := strings.NewReader(pg.render())
+	switch pg.code {
+	case http.StatusNotFound:
+		return &api.VaultDecideNotFound{Data: body}, nil
+	case http.StatusGone:
+		return &api.VaultDecideGone{Data: body}, nil
+	case http.StatusInternalServerError:
+		return &api.VaultDecideInternalServerError{Data: body}, nil
+	case http.StatusBadGateway:
+		return &api.VaultDecideBadGateway{Data: body}, nil
+	case http.StatusOK:
+		return &api.VaultDecideOK{Data: body}, nil
+	}
+	return nil, unmappedStatus("vaultDecide", pg.code)
+}
+
+func (svc service) VaultCallback(ctx context.Context, p api.VaultCallbackParams) (api.VaultCallbackRes, error) {
+	pg := svc.s.vaultCallback(ctx, p.State.Or(""), p.Code.Or(""), p.Error.Or(""), p.ApprovaldLogin.Or(""))
+	body := strings.NewReader(pg.render())
+	switch pg.code {
+	case http.StatusForbidden:
+		return &api.VaultCallbackForbidden{Data: body}, nil
+	case http.StatusNotFound:
+		return &api.VaultCallbackNotFound{Data: body}, nil
+	case http.StatusGone:
+		return &api.VaultCallbackGone{Data: body}, nil
+	case http.StatusInternalServerError:
+		return &api.VaultCallbackInternalServerError{Data: body}, nil
+	case http.StatusBadGateway:
+		return &api.VaultCallbackBadGateway{Data: body}, nil
+	case http.StatusOK:
+		return &api.VaultCallbackOK{Data: body}, nil
+	}
+	return nil, unmappedStatus("vaultCallback", pg.code)
+}
+
 func (svc service) TapConfirm(_ context.Context, p api.TapConfirmParams) (api.TapConfirmRes, error) {
 	pg := svc.s.confirmPage(p.Nonce, p.Token, string(p.Verb))
 	switch pg.code {
@@ -174,6 +256,26 @@ func (svc service) HandleRegisterToken(ctx context.Context, _ api.OperationName,
 	return ctx, nil
 }
 
+// unmappedStatus is a page whose status the operation's responses do
+// not list. Returned as an error, NewError logs it and answers 500 -
+// rather than the switch falling through to a 200 that reports success,
+// which is how a 500 once reached the browser as OK.
+func unmappedStatus(op string, code int) error {
+	return fmt.Errorf("%s: page status %d is not in the spec's responses", op, code)
+}
+
+type collectTokenKey struct{}
+
+// HandleCollectToken passes the presented token on to GetVaultResult.
+// It cannot check it here: the token belongs to one request, and which
+// one is a path parameter this handler does not see.
+func (svc service) HandleCollectToken(ctx context.Context, _ api.OperationName, t api.CollectToken) (context.Context, error) {
+	if t.Token == "" {
+		return ctx, errors.New("unauthorized")
+	}
+	return context.WithValue(ctx, collectTokenKey{}, t.Token), nil
+}
+
 func handler() (http.Handler, error) {
 	s, err := newServer()
 	if err != nil {
@@ -184,6 +286,7 @@ func handler() (http.Handler, error) {
 	// Runs for the life of the process; expired requests are swept so a
 	// nonce cannot be tapped long after the command that asked for it.
 	go s.store.reapLoop(context.Background(), time.Minute)
+	go s.vaultStore.reapLoop(context.Background(), time.Minute)
 
 	return handlerWith(svc)
 }
@@ -226,6 +329,8 @@ func newServer() (*server, error) {
 		respTopic:     env("RESPONSE_TOPIC"),
 		registerToken: env("REGISTER_TOKEN"),
 		client:        &http.Client{Timeout: 10 * time.Second},
+		vaultStore:    newVaultStore(),
+		vault:         &vaultClient{addr: env("VAULT_ADDR"), client: &http.Client{Timeout: 10 * time.Second}},
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("missing required environment: %s", strings.Join(missing, ", "))

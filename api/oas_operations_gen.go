@@ -6,8 +6,13 @@ package api
 type OperationName = string
 
 const (
-	GetHealthzOperation OperationName = "GetHealthz"
-	RegisterOperation   OperationName = "Register"
-	TapOperation        OperationName = "Tap"
-	TapConfirmOperation OperationName = "TapConfirm"
+	CreateVaultRequestOperation OperationName = "CreateVaultRequest"
+	GetHealthzOperation         OperationName = "GetHealthz"
+	GetVaultResultOperation     OperationName = "GetVaultResult"
+	RegisterOperation           OperationName = "Register"
+	TapOperation                OperationName = "Tap"
+	TapConfirmOperation         OperationName = "TapConfirm"
+	VaultCallbackOperation      OperationName = "VaultCallback"
+	VaultConfirmOperation       OperationName = "VaultConfirm"
+	VaultDecideOperation        OperationName = "VaultDecide"
 )

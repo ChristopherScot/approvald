@@ -13,6 +13,9 @@ import (
 
 // SecurityHandler is handler for security parameters.
 type SecurityHandler interface {
+	// HandleCollectToken handles collectToken security.
+	// The collect_token returned when a Vault request was registered.
+	HandleCollectToken(ctx context.Context, operationName OperationName, t CollectToken) (context.Context, error)
 	// HandleRegisterToken handles registerToken security.
 	// The shared secret in REGISTER_TOKEN.
 	HandleRegisterToken(ctx context.Context, operationName OperationName, t RegisterToken) (context.Context, error)
@@ -33,9 +36,36 @@ func findAuthorization(h http.Header, prefix string) (string, bool) {
 	return "", false
 }
 
+// operationRolesCollectToken is a private map storing roles per operation.
+var operationRolesCollectToken = map[string][]string{
+	GetVaultResultOperation: []string{},
+}
+
+// GetRolesForCollectToken returns the required roles for the given operation.
+//
+// This is useful for authorization scenarios where you need to know which roles
+// are required for an operation.
+//
+// Example:
+//
+//	requiredRoles := GetRolesForCollectToken(AddPetOperation)
+//
+// Returns nil if the operation has no role requirements or if the operation is unknown.
+func GetRolesForCollectToken(operation string) []string {
+	roles, ok := operationRolesCollectToken[operation]
+	if !ok {
+		return nil
+	}
+	// Return a copy to prevent external modification
+	result := make([]string, len(roles))
+	copy(result, roles)
+	return result
+}
+
 // operationRolesRegisterToken is a private map storing roles per operation.
 var operationRolesRegisterToken = map[string][]string{
-	RegisterOperation: []string{},
+	CreateVaultRequestOperation: []string{},
+	RegisterOperation:           []string{},
 }
 
 // GetRolesForRegisterToken returns the required roles for the given operation.
@@ -59,6 +89,23 @@ func GetRolesForRegisterToken(operation string) []string {
 	return result
 }
 
+func (s *Server) securityCollectToken(ctx context.Context, operationName OperationName, req *http.Request) (context.Context, bool, error) {
+	var t CollectToken
+	token, ok := findAuthorization(req.Header, "Bearer")
+	if !ok {
+		return ctx, false, nil
+	}
+	t.Token = token
+	t.Roles = operationRolesCollectToken[operationName]
+	rctx, err := s.sec.HandleCollectToken(ctx, operationName, t)
+	if errors.Is(err, ogenerrors.ErrSkipServerSecurity) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	return rctx, true, err
+}
+
 func (s *Server) securityRegisterToken(ctx context.Context, operationName OperationName, req *http.Request) (context.Context, bool, error) {
 	var t RegisterToken
 	token, ok := findAuthorization(req.Header, "Bearer")
@@ -78,11 +125,22 @@ func (s *Server) securityRegisterToken(ctx context.Context, operationName Operat
 
 // SecuritySource is provider of security values (tokens, passwords, etc.).
 type SecuritySource interface {
+	// CollectToken provides collectToken security value.
+	// The collect_token returned when a Vault request was registered.
+	CollectToken(ctx context.Context, operationName OperationName) (CollectToken, error)
 	// RegisterToken provides registerToken security value.
 	// The shared secret in REGISTER_TOKEN.
 	RegisterToken(ctx context.Context, operationName OperationName) (RegisterToken, error)
 }
 
+func (s *Client) securityCollectToken(ctx context.Context, operationName OperationName, req *http.Request) error {
+	t, err := s.sec.CollectToken(ctx, operationName)
+	if err != nil {
+		return errors.Wrap(err, "security source \"CollectToken\"")
+	}
+	req.Header.Set("Authorization", "Bearer "+t.Token)
+	return nil
+}
 func (s *Client) securityRegisterToken(ctx context.Context, operationName OperationName, req *http.Request) error {
 	t, err := s.sec.RegisterToken(ctx, operationName)
 	if err != nil {

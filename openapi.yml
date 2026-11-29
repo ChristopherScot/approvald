@@ -8,7 +8,7 @@ info:
     One-tap approval gating. A machine registers a nonce and gets two
     single-use URLs; a person taps one on their phone; the decision is
     published to ntfy for the waiting machine to read.
-  version: 0.1.0
+  version: 0.1.1
 
 paths:
   /register:
@@ -121,6 +121,222 @@ paths:
             text/html:
               schema: { type: string }
 
+  /vault/requests:
+    post:
+      operationId: createVaultRequest
+      summary: Ask for one Vault operation, approved by a Vault login
+      description: |
+        Registers a request to read a secret, or to mint a new one, and
+        returns the link a person opens to approve it. Approving means
+        logging in to Vault through its OIDC role `approvald`; this
+        service holds no Vault credential of its own, so nothing happens
+        without that login.
+
+        A read returns the secret response-wrapped, handed over once
+        through the result endpoint. A mint generates the value here and
+        writes it create-only: it never overwrites an existing secret.
+      security:
+        - registerToken: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [kind, path]
+              properties:
+                kind:
+                  type: string
+                  enum: [read, mint]
+                path:
+                  type: string
+                  maxLength: 256
+                  description: |
+                    The secret's path inside the kv mount, as `vault kv`
+                    takes it: `paperless/config`, not `kv/data/paperless/config`.
+                field:
+                  type: string
+                  maxLength: 64
+                  description: For a mint, the key the generated value is stored under.
+                format:
+                  type: string
+                  enum: [hex32, base64url32]
+                  description: For a mint, how the value is generated. Defaults to hex32.
+      responses:
+        default:
+          description: An error this operation does not otherwise document.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '200':
+          description: The request was registered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VaultRequest' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+
+  /vault/requests/{id}/result:
+    parameters:
+      - { $ref: '#/components/parameters/RequestID' }
+    get:
+      operationId: getVaultResult
+      summary: Collect a request's outcome
+      description: |
+        Polled by the requester with the collect_token it was given. A
+        read's wrapping token is in exactly one response; every later
+        poll reports `collected`.
+      security:
+        - collectToken: []
+      responses:
+        default:
+          description: An error this operation does not otherwise document.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '200':
+          description: The request's current state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VaultResult' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /v/{id}/{token}:
+    parameters:
+      - { $ref: '#/components/parameters/RequestID' }
+      - { $ref: '#/components/parameters/Token' }
+    get:
+      operationId: vaultConfirm
+      summary: The page a person opens to approve or deny
+      description: |
+        Shows what was asked for - from the request as registered, never
+        from anything in the link - with buttons that POST the decision.
+      responses:
+        default:
+          description: An error this operation does not otherwise document.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '200':
+          description: The request and its two buttons.
+          content:
+            text/html:
+              schema: { type: string }
+        '404':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+        '410':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+
+  /v/{id}/{token}/{verb}:
+    parameters:
+      - { $ref: '#/components/parameters/RequestID' }
+      - { $ref: '#/components/parameters/Token' }
+      - { $ref: '#/components/parameters/Verb' }
+    post:
+      operationId: vaultDecide
+      summary: Deny, or start the Vault login that approves
+      responses:
+        default:
+          description: An error this operation does not otherwise document.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '200':
+          description: The request was denied.
+          content:
+            text/html:
+              schema: { type: string }
+        '303':
+          description: Approving - on to the Vault login.
+          headers:
+            Location:
+              required: true
+              schema: { type: string }
+            Set-Cookie:
+              required: true
+              description: |
+                Binds the login to this browser. The callback acts only
+                when the browser that pressed approve - and so saw the
+                request - is the one the login returns to.
+              schema: { type: string }
+        '404':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+        '410':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+        '500':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+        '502':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+
+  /vault/callback:
+    get:
+      operationId: vaultCallback
+      summary: Where the Vault login returns; performs the approved operation
+      description: |
+        A GET that acts, unlike the tap pages: it carries a single-use
+        OIDC code that only a completed login produces, so a prefetcher
+        replaying the URL gets nothing.
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+        - { name: approvald_login, in: cookie, schema: { type: string } }
+      responses:
+        default:
+          description: An error this operation does not otherwise document.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '200':
+          description: The outcome, for a person.
+          content:
+            text/html:
+              schema: { type: string }
+        '403':
+          description: The login did not start in this browser, so nothing was done.
+          content:
+            text/html:
+              schema: { type: string }
+        '404':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+        '410':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+        '500':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+        '502':
+          description: An explanation for a person.
+          content:
+            text/html:
+              schema: { type: string }
+
   # Any operation may fail in a way it does not document. `default` is
   # what lets ogen generate an ErrorStatusCode for those, so a handler
   # error becomes a documented JSON body rather than an empty 500.
@@ -146,8 +362,17 @@ components:
       type: http
       scheme: bearer
       description: The shared secret in REGISTER_TOKEN.
+    collectToken:
+      type: http
+      scheme: bearer
+      description: The collect_token returned when a Vault request was registered.
 
   parameters:
+    RequestID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, maxLength: 64 }
     Nonce:
       name: nonce
       in: path
@@ -175,6 +400,31 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
 
   schemas:
+    VaultRequest:
+      type: object
+      required: [id, approve_url, collect_token, expires_in_seconds]
+      properties:
+        id: { type: string }
+        approve_url: { type: string }
+        collect_token:
+          type: string
+          description: Bearer token for the result endpoint. Keep it out of logs.
+        expires_in_seconds: { type: integer }
+    VaultResult:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [pending, done, collected, denied, failed, expired]
+        wrap_token:
+          type: string
+          description: |
+            A read's response-wrapping token. Present in exactly one
+            response; unwrap it with `vault unwrap`.
+        message:
+          type: string
+          description: Why a request failed, for a person.
     Registration:
       type: object
       required: [approve_url, deny_url, expires_in_seconds]

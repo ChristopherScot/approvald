@@ -8,12 +8,30 @@ import (
 
 // Handler handles operations described by OpenAPI v3 specification.
 type Handler interface {
+	// CreateVaultRequest implements createVaultRequest operation.
+	//
+	// Registers a request to read a secret, or to mint a new one, and returns the link a person opens to
+	// approve it. Approving means logging in to Vault through its OIDC role `approvald`; this service
+	// holds no Vault credential of its own, so nothing happens without that login.
+	//
+	// A read returns the secret response-wrapped, handed over once through the result endpoint. A mint
+	// generates the value here and writes it create-only: it never overwrites an existing secret.
+	//
+	// POST /vault/requests
+	CreateVaultRequest(ctx context.Context, req *CreateVaultRequestReq) (CreateVaultRequestRes, error)
 	// GetHealthz implements getHealthz operation.
 	//
 	// Readiness and liveness.
 	//
 	// GET /healthz
 	GetHealthz(ctx context.Context) (*Health, error)
+	// GetVaultResult implements getVaultResult operation.
+	//
+	// Polled by the requester with the collect_token it was given. A read's wrapping token is in exactly
+	// one response; every later poll reports `collected`.
+	//
+	// GET /vault/requests/{id}/result
+	GetVaultResult(ctx context.Context, params GetVaultResultParams) (GetVaultResultRes, error)
 	// Register implements register operation.
 	//
 	// Called by the machine that wants approval, with a bearer token. Form-encoded rather than JSON
@@ -34,6 +52,26 @@ type Handler interface {
 	//
 	// GET /d/{nonce}/{token}/{verb}
 	TapConfirm(ctx context.Context, params TapConfirmParams) (TapConfirmRes, error)
+	// VaultCallback implements vaultCallback operation.
+	//
+	// A GET that acts, unlike the tap pages: it carries a single-use OIDC code that only a completed login
+	// produces, so a prefetcher replaying the URL gets nothing.
+	//
+	// GET /vault/callback
+	VaultCallback(ctx context.Context, params VaultCallbackParams) (VaultCallbackRes, error)
+	// VaultConfirm implements vaultConfirm operation.
+	//
+	// Shows what was asked for - from the request as registered, never from anything in the link - with
+	// buttons that POST the decision.
+	//
+	// GET /v/{id}/{token}
+	VaultConfirm(ctx context.Context, params VaultConfirmParams) (VaultConfirmRes, error)
+	// VaultDecide implements vaultDecide operation.
+	//
+	// Deny, or start the Vault login that approves.
+	//
+	// POST /v/{id}/{token}/{verb}
+	VaultDecide(ctx context.Context, params VaultDecideParams) (VaultDecideRes, error)
 	// NewError creates *ErrorStatusCode from error returned by handler.
 	//
 	// Used for common default response.

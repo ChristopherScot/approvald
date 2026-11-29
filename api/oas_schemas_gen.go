@@ -13,6 +13,177 @@ func (s *ErrorStatusCode) Error() string {
 	return fmt.Sprintf("code %d: %+v", s.StatusCode, s.Response)
 }
 
+type CollectToken struct {
+	Token string
+	Roles []string
+}
+
+// GetToken returns the value of Token.
+func (s *CollectToken) GetToken() string {
+	return s.Token
+}
+
+// GetRoles returns the value of Roles.
+func (s *CollectToken) GetRoles() []string {
+	return s.Roles
+}
+
+// SetToken sets the value of Token.
+func (s *CollectToken) SetToken(val string) {
+	s.Token = val
+}
+
+// SetRoles sets the value of Roles.
+func (s *CollectToken) SetRoles(val []string) {
+	s.Roles = val
+}
+
+type CreateVaultRequestBadRequest Error
+
+func (*CreateVaultRequestBadRequest) createVaultRequestRes() {}
+
+type CreateVaultRequestReq struct {
+	Kind CreateVaultRequestReqKind `json:"kind"`
+	// The secret's path inside the kv mount, as `vault kv` takes it: `paperless/config`, not
+	// `kv/data/paperless/config`.
+	//
+	// maxLength: 256.
+	Path string `json:"path"`
+	// For a mint, the key the generated value is stored under.
+	//
+	// maxLength: 64.
+	Field OptString `json:"field"`
+	// For a mint, how the value is generated. Defaults to hex32.
+	Format OptCreateVaultRequestReqFormat `json:"format"`
+}
+
+// GetKind returns the value of Kind.
+func (s *CreateVaultRequestReq) GetKind() CreateVaultRequestReqKind {
+	return s.Kind
+}
+
+// GetPath returns the value of Path.
+func (s *CreateVaultRequestReq) GetPath() string {
+	return s.Path
+}
+
+// GetField returns the value of Field.
+func (s *CreateVaultRequestReq) GetField() OptString {
+	return s.Field
+}
+
+// GetFormat returns the value of Format.
+func (s *CreateVaultRequestReq) GetFormat() OptCreateVaultRequestReqFormat {
+	return s.Format
+}
+
+// SetKind sets the value of Kind.
+func (s *CreateVaultRequestReq) SetKind(val CreateVaultRequestReqKind) {
+	s.Kind = val
+}
+
+// SetPath sets the value of Path.
+func (s *CreateVaultRequestReq) SetPath(val string) {
+	s.Path = val
+}
+
+// SetField sets the value of Field.
+func (s *CreateVaultRequestReq) SetField(val OptString) {
+	s.Field = val
+}
+
+// SetFormat sets the value of Format.
+func (s *CreateVaultRequestReq) SetFormat(val OptCreateVaultRequestReqFormat) {
+	s.Format = val
+}
+
+// For a mint, how the value is generated. Defaults to hex32.
+type CreateVaultRequestReqFormat string
+
+const (
+	CreateVaultRequestReqFormatHex32       CreateVaultRequestReqFormat = "hex32"
+	CreateVaultRequestReqFormatBase64url32 CreateVaultRequestReqFormat = "base64url32"
+)
+
+// AllValues returns all CreateVaultRequestReqFormat values.
+func (CreateVaultRequestReqFormat) AllValues() []CreateVaultRequestReqFormat {
+	return []CreateVaultRequestReqFormat{
+		CreateVaultRequestReqFormatHex32,
+		CreateVaultRequestReqFormatBase64url32,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CreateVaultRequestReqFormat) MarshalText() ([]byte, error) {
+	switch s {
+	case CreateVaultRequestReqFormatHex32:
+		return []byte(s), nil
+	case CreateVaultRequestReqFormatBase64url32:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CreateVaultRequestReqFormat) UnmarshalText(data []byte) error {
+	switch CreateVaultRequestReqFormat(data) {
+	case CreateVaultRequestReqFormatHex32:
+		*s = CreateVaultRequestReqFormatHex32
+		return nil
+	case CreateVaultRequestReqFormatBase64url32:
+		*s = CreateVaultRequestReqFormatBase64url32
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type CreateVaultRequestReqKind string
+
+const (
+	CreateVaultRequestReqKindRead CreateVaultRequestReqKind = "read"
+	CreateVaultRequestReqKindMint CreateVaultRequestReqKind = "mint"
+)
+
+// AllValues returns all CreateVaultRequestReqKind values.
+func (CreateVaultRequestReqKind) AllValues() []CreateVaultRequestReqKind {
+	return []CreateVaultRequestReqKind{
+		CreateVaultRequestReqKindRead,
+		CreateVaultRequestReqKindMint,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CreateVaultRequestReqKind) MarshalText() ([]byte, error) {
+	switch s {
+	case CreateVaultRequestReqKindRead:
+		return []byte(s), nil
+	case CreateVaultRequestReqKindMint:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CreateVaultRequestReqKind) UnmarshalText(data []byte) error {
+	switch CreateVaultRequestReqKind(data) {
+	case CreateVaultRequestReqKindRead:
+		*s = CreateVaultRequestReqKindRead
+		return nil
+	case CreateVaultRequestReqKindMint:
+		*s = CreateVaultRequestReqKindMint
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type CreateVaultRequestUnauthorized Error
+
+func (*CreateVaultRequestUnauthorized) createVaultRequestRes() {}
+
 // Ref: #/components/schemas/Error
 type Error struct {
 	Message string `json:"message"`
@@ -53,6 +224,14 @@ func (s *ErrorStatusCode) SetStatusCode(val int) {
 func (s *ErrorStatusCode) SetResponse(val Error) {
 	s.Response = val
 }
+
+type GetVaultResultNotFound Error
+
+func (*GetVaultResultNotFound) getVaultResultRes() {}
+
+type GetVaultResultUnauthorized Error
+
+func (*GetVaultResultUnauthorized) getVaultResultRes() {}
 
 // Ref: #/components/schemas/Health
 type Health struct {
@@ -101,6 +280,52 @@ func (s *HealthStatus) UnmarshalText(data []byte) error {
 	default:
 		return errors.Errorf("invalid value: %q", data)
 	}
+}
+
+// NewOptCreateVaultRequestReqFormat returns new OptCreateVaultRequestReqFormat with value set to v.
+func NewOptCreateVaultRequestReqFormat(v CreateVaultRequestReqFormat) OptCreateVaultRequestReqFormat {
+	return OptCreateVaultRequestReqFormat{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCreateVaultRequestReqFormat is optional CreateVaultRequestReqFormat.
+type OptCreateVaultRequestReqFormat struct {
+	Value CreateVaultRequestReqFormat
+	Set   bool
+}
+
+// IsSet returns true if OptCreateVaultRequestReqFormat was set.
+func (o OptCreateVaultRequestReqFormat) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCreateVaultRequestReqFormat) Reset() {
+	var v CreateVaultRequestReqFormat
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCreateVaultRequestReqFormat) SetTo(v CreateVaultRequestReqFormat) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCreateVaultRequestReqFormat) Get() (v CreateVaultRequestReqFormat, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCreateVaultRequestReqFormat) Or(d CreateVaultRequestReqFormat) CreateVaultRequestReqFormat {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
 }
 
 // NewOptString returns new OptString with value set to v.
@@ -159,8 +384,12 @@ func (*RegisterConflict) registerRes() {}
 
 type RegisterReq struct {
 	// Caller's identifier for this request; must be unique while pending.
+	//
+	// maxLength: 128.
 	Nonce string `json:"nonce"`
 	// Shown to the person deciding. Truncated, control characters stripped.
+	//
+	// maxLength: 512.
 	Detail OptString `json:"detail"`
 }
 
@@ -363,6 +592,419 @@ func (s TapOK) Read(p []byte) (n int, err error) {
 }
 
 func (*TapOK) tapRes() {}
+
+type VaultCallbackBadGateway struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultCallbackBadGateway) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultCallbackBadGateway) vaultCallbackRes() {}
+
+type VaultCallbackForbidden struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultCallbackForbidden) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultCallbackForbidden) vaultCallbackRes() {}
+
+type VaultCallbackGone struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultCallbackGone) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultCallbackGone) vaultCallbackRes() {}
+
+type VaultCallbackInternalServerError struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultCallbackInternalServerError) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultCallbackInternalServerError) vaultCallbackRes() {}
+
+type VaultCallbackNotFound struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultCallbackNotFound) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultCallbackNotFound) vaultCallbackRes() {}
+
+type VaultCallbackOK struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultCallbackOK) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultCallbackOK) vaultCallbackRes() {}
+
+type VaultConfirmGone struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultConfirmGone) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultConfirmGone) vaultConfirmRes() {}
+
+type VaultConfirmNotFound struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultConfirmNotFound) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultConfirmNotFound) vaultConfirmRes() {}
+
+type VaultConfirmOK struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultConfirmOK) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultConfirmOK) vaultConfirmRes() {}
+
+type VaultDecideBadGateway struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultDecideBadGateway) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultDecideBadGateway) vaultDecideRes() {}
+
+type VaultDecideGone struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultDecideGone) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultDecideGone) vaultDecideRes() {}
+
+type VaultDecideInternalServerError struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultDecideInternalServerError) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultDecideInternalServerError) vaultDecideRes() {}
+
+type VaultDecideNotFound struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultDecideNotFound) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultDecideNotFound) vaultDecideRes() {}
+
+type VaultDecideOK struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s VaultDecideOK) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
+func (*VaultDecideOK) vaultDecideRes() {}
+
+// VaultDecideSeeOther is response for VaultDecide operation.
+type VaultDecideSeeOther struct {
+	Location  string
+	SetCookie string
+}
+
+// GetLocation returns the value of Location.
+func (s *VaultDecideSeeOther) GetLocation() string {
+	return s.Location
+}
+
+// GetSetCookie returns the value of SetCookie.
+func (s *VaultDecideSeeOther) GetSetCookie() string {
+	return s.SetCookie
+}
+
+// SetLocation sets the value of Location.
+func (s *VaultDecideSeeOther) SetLocation(val string) {
+	s.Location = val
+}
+
+// SetSetCookie sets the value of SetCookie.
+func (s *VaultDecideSeeOther) SetSetCookie(val string) {
+	s.SetCookie = val
+}
+
+func (*VaultDecideSeeOther) vaultDecideRes() {}
+
+// Ref: #/components/schemas/VaultRequest
+type VaultRequest struct {
+	ID         string `json:"id"`
+	ApproveURL string `json:"approve_url"`
+	// Bearer token for the result endpoint. Keep it out of logs.
+	CollectToken     string `json:"collect_token"`
+	ExpiresInSeconds int    `json:"expires_in_seconds"`
+}
+
+// GetID returns the value of ID.
+func (s *VaultRequest) GetID() string {
+	return s.ID
+}
+
+// GetApproveURL returns the value of ApproveURL.
+func (s *VaultRequest) GetApproveURL() string {
+	return s.ApproveURL
+}
+
+// GetCollectToken returns the value of CollectToken.
+func (s *VaultRequest) GetCollectToken() string {
+	return s.CollectToken
+}
+
+// GetExpiresInSeconds returns the value of ExpiresInSeconds.
+func (s *VaultRequest) GetExpiresInSeconds() int {
+	return s.ExpiresInSeconds
+}
+
+// SetID sets the value of ID.
+func (s *VaultRequest) SetID(val string) {
+	s.ID = val
+}
+
+// SetApproveURL sets the value of ApproveURL.
+func (s *VaultRequest) SetApproveURL(val string) {
+	s.ApproveURL = val
+}
+
+// SetCollectToken sets the value of CollectToken.
+func (s *VaultRequest) SetCollectToken(val string) {
+	s.CollectToken = val
+}
+
+// SetExpiresInSeconds sets the value of ExpiresInSeconds.
+func (s *VaultRequest) SetExpiresInSeconds(val int) {
+	s.ExpiresInSeconds = val
+}
+
+func (*VaultRequest) createVaultRequestRes() {}
+
+// Ref: #/components/schemas/VaultResult
+type VaultResult struct {
+	Status VaultResultStatus `json:"status"`
+	// A read's response-wrapping token. Present in exactly one response; unwrap it with `vault unwrap`.
+	WrapToken OptString `json:"wrap_token"`
+	// Why a request failed, for a person.
+	Message OptString `json:"message"`
+}
+
+// GetStatus returns the value of Status.
+func (s *VaultResult) GetStatus() VaultResultStatus {
+	return s.Status
+}
+
+// GetWrapToken returns the value of WrapToken.
+func (s *VaultResult) GetWrapToken() OptString {
+	return s.WrapToken
+}
+
+// GetMessage returns the value of Message.
+func (s *VaultResult) GetMessage() OptString {
+	return s.Message
+}
+
+// SetStatus sets the value of Status.
+func (s *VaultResult) SetStatus(val VaultResultStatus) {
+	s.Status = val
+}
+
+// SetWrapToken sets the value of WrapToken.
+func (s *VaultResult) SetWrapToken(val OptString) {
+	s.WrapToken = val
+}
+
+// SetMessage sets the value of Message.
+func (s *VaultResult) SetMessage(val OptString) {
+	s.Message = val
+}
+
+func (*VaultResult) getVaultResultRes() {}
+
+type VaultResultStatus string
+
+const (
+	VaultResultStatusPending   VaultResultStatus = "pending"
+	VaultResultStatusDone      VaultResultStatus = "done"
+	VaultResultStatusCollected VaultResultStatus = "collected"
+	VaultResultStatusDenied    VaultResultStatus = "denied"
+	VaultResultStatusFailed    VaultResultStatus = "failed"
+	VaultResultStatusExpired   VaultResultStatus = "expired"
+)
+
+// AllValues returns all VaultResultStatus values.
+func (VaultResultStatus) AllValues() []VaultResultStatus {
+	return []VaultResultStatus{
+		VaultResultStatusPending,
+		VaultResultStatusDone,
+		VaultResultStatusCollected,
+		VaultResultStatusDenied,
+		VaultResultStatusFailed,
+		VaultResultStatusExpired,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s VaultResultStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case VaultResultStatusPending:
+		return []byte(s), nil
+	case VaultResultStatusDone:
+		return []byte(s), nil
+	case VaultResultStatusCollected:
+		return []byte(s), nil
+	case VaultResultStatusDenied:
+		return []byte(s), nil
+	case VaultResultStatusFailed:
+		return []byte(s), nil
+	case VaultResultStatusExpired:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *VaultResultStatus) UnmarshalText(data []byte) error {
+	switch VaultResultStatus(data) {
+	case VaultResultStatusPending:
+		*s = VaultResultStatusPending
+		return nil
+	case VaultResultStatusDone:
+		*s = VaultResultStatusDone
+		return nil
+	case VaultResultStatusCollected:
+		*s = VaultResultStatusCollected
+		return nil
+	case VaultResultStatusDenied:
+		*s = VaultResultStatusDenied
+		return nil
+	case VaultResultStatusFailed:
+		*s = VaultResultStatusFailed
+		return nil
+	case VaultResultStatusExpired:
+		*s = VaultResultStatusExpired
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
 
 type Verb string
 
