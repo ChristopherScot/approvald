@@ -40,6 +40,7 @@ type fakeVault struct {
 	// identityPolicies are added to every login token, as an identity
 	// policy on the logging-in entity would be.
 	identityPolicies []string
+	loginPolicy      string
 	// roleUses is the role's token_num_uses: what a login token is
 	// issued with and reports.
 	roleUses int
@@ -50,11 +51,12 @@ type fakeVault struct {
 
 func newFakeVault(t *testing.T) (*fakeVault, *httptest.Server) {
 	fv := &fakeVault{
-		secrets:  map[string]map[string]string{},
-		states:   map[string]string{},
-		tokens:   map[string]int{},
-		wrapped:  map[string]string{},
-		roleUses: tokenUses,
+		secrets:     map[string]map[string]string{},
+		states:      map[string]string{},
+		tokens:      map[string]int{},
+		wrapped:     map[string]string{},
+		roleUses:    tokenUses,
+		loginPolicy: "approvald-request",
 	}
 	srv := httptest.NewServer(http.HandlerFunc(fv.serve))
 	t.Cleanup(srv.Close)
@@ -101,7 +103,7 @@ func (fv *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 		tok := fmt.Sprintf("login-token-%d", fv.nextID)
 		fv.tokens[tok] = fv.roleUses
 		reply(200, map[string]any{"auth": map[string]any{
-			"client_token": tok, "token_policies": []string{"approvald"},
+			"client_token": tok, "token_policies": []string{fv.loginPolicy},
 			"identity_policies": fv.identityPolicies, "num_uses": fv.roleUses}})
 
 	case p == "auth/token/revoke-self":
@@ -584,22 +586,33 @@ func TestVaultLoginFromAnotherBrowserApprovesNothing(t *testing.T) {
 	}
 }
 
-// Identity policies on the entity ride along on every login, whatever
-// the role says. A token carrying them must not be used.
-func TestVaultLoginWithExtraPoliciesIsRevokedUnused(t *testing.T) {
-	h := newVaultHarness(t)
-	h.fv.secrets["kv/data/a"] = map[string]string{"k": "v"}
-	h.fv.identityPolicies = []string{"admin"}
-	reg := h.register(url.Values{"kind": {"read"}, "path": {"a"}})
-	h.callback(h.login(reg), "good-code")
-	if _, res := h.collect(reg, reg.CollectToken); res.Status != "failed" {
-		t.Errorf("result %+v, want failed", res)
-	}
-	if h.fv.dataCalls != 0 {
-		t.Error("a token with extra policies was used")
-	}
-	if len(h.fv.revoked) != 1 || len(h.fv.tokens) != 0 {
-		t.Error("a token with extra policies was not revoked")
+// External Secrets and human approvals use separate policies. An inherited
+// identity policy also changes the privileges of an otherwise valid login.
+func TestVaultLoginWithUnexpectedPoliciesIsRevokedUnused(t *testing.T) {
+	for _, tc := range []struct {
+		name, policy string
+		inherited    []string
+	}{
+		{"workload policy", "approvald", nil},
+		{"identity policy", "approvald-request", []string{"admin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newVaultHarness(t)
+			h.fv.secrets["kv/data/a"] = map[string]string{"k": "v"}
+			h.fv.loginPolicy = tc.policy
+			h.fv.identityPolicies = tc.inherited
+			reg := h.register(url.Values{"kind": {"read"}, "path": {"a"}})
+			h.callback(h.login(reg), "good-code")
+			if _, res := h.collect(reg, reg.CollectToken); res.Status != "failed" {
+				t.Errorf("result %+v, want failed", res)
+			}
+			if h.fv.dataCalls != 0 {
+				t.Error("a token with unexpected policies was used")
+			}
+			if len(h.fv.revoked) != 1 || len(h.fv.tokens) != 0 {
+				t.Error("a token with unexpected policies was not revoked")
+			}
+		})
 	}
 }
 

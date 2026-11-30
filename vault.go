@@ -44,6 +44,8 @@ const (
 	// service, decides what the resulting token may do.
 	oidcMount = "oidc"
 	oidcRole  = "approvald"
+	// The approvald policy belongs to the Kubernetes service account.
+	oidcPolicy = "approvald-request"
 
 	// The KV v2 mount secrets live under.
 	kvMount = "kv"
@@ -88,9 +90,9 @@ var (
 	// errRedirectNotAllowed is Vault's empty auth_url, which is how it
 	// answers a redirect_uri the role does not list.
 	errRedirectNotAllowed = errors.New("vault did not accept the callback URL; check the approvald role's allowed_redirect_uris")
-	// errUnexpectedPolicies is a login token carrying more than the
-	// approvald policy, which would bypass every rule that policy sets.
-	errUnexpectedPolicies = errors.New("the login token carries policies other than approvald")
+	// errUnexpectedPolicies means the login token differs from the dedicated
+	// human approval policy, including through an inherited identity policy.
+	errUnexpectedPolicies = errors.New("the login token must carry only the " + oidcPolicy + " policy")
 	// errRoleMismatch is a login token whose limits differ from what this
 	// code was written against: the role and tokenUses have drifted apart.
 	errRoleMismatch = errors.New("the approvald role does not match this version of approvald")
@@ -128,8 +130,8 @@ func (v *vaultClient) authURL(ctx context.Context, redirectURI, clientNonce stri
 }
 
 // login completes the OIDC login and returns the resulting token, if it
-// matches the approvald role this code was written against: the approvald
-// policy only, with no identity policies (errUnexpectedPolicies
+// matches the approvald role this code was written against: only oidcPolicy,
+// with no identity policies (errUnexpectedPolicies
 // otherwise), and tokenUses uses (errRoleMismatch otherwise). It tries
 // to revoke a token it refuses before returning; if that revoke fails,
 // the failure is joined to the refusal.
@@ -155,7 +157,7 @@ func (v *vaultClient) login(ctx context.Context, state, code, clientNonce string
 		}
 		return "", why
 	}
-	if !slices.Equal(out.Auth.TokenPolicies, []string{oidcRole}) || len(out.Auth.IdentityPolicies) > 0 {
+	if !slices.Equal(out.Auth.TokenPolicies, []string{oidcPolicy}) || len(out.Auth.IdentityPolicies) > 0 {
 		return refuse(errUnexpectedPolicies)
 	}
 	if out.Auth.NumUses != tokenUses {

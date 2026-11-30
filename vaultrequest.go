@@ -570,12 +570,12 @@ func (s *server) vaultCallback(ctx context.Context, state, code, loginError, log
 	token, err := s.vault.login(opCtx, state, code, r.clientNonce)
 	if errors.Is(err, errUnexpectedPolicies) {
 		// err also says whether revoking the refused token failed.
-		slog.Error("vault login carried extra policies; refused", "id", r.id, "err", err)
-		return fail(http.StatusOK, "The Vault login carried more access than the approvald policy, so it was revoked unused. Check for identity policies on your Vault entity or its groups.")
+		slog.Error("vault login carried unexpected policies; refused", "id", r.id, "err", err)
+		return fail(http.StatusOK, "The Vault login did not carry the expected "+oidcPolicy+" policy alone. The request was refused before any secret was read or written. Check the OIDC role and any policies on your Vault entity or its groups.")
 	}
 	if errors.Is(err, errRoleMismatch) {
 		slog.Error("vault login refused", "id", r.id, "err", err)
-		return fail(http.StatusOK, "The Vault role approvald does not match what this approvald expects, so the login was revoked unused. Re-run bootstrap/vault-policies.sh, or update approvald.")
+		return fail(http.StatusOK, "The Vault role approvald does not match what this approvald expects, so the request was refused before any secret was read or written. Re-run bootstrap/vault-policies.sh, or update approvald.")
 	}
 	if err != nil {
 		slog.Error("vault login", "id", r.id, "err", err)
