@@ -126,8 +126,11 @@ func (svc service) CreateVaultRequest(_ context.Context, req *api.CreateVaultReq
 func (svc service) GetVaultResult(ctx context.Context, p api.GetVaultResultParams) (api.GetVaultResultRes, error) {
 	tok, _ := ctx.Value(collectTokenKey{}).(string)
 	res, err := svc.s.vaultStore.collect(p.ID, tok)
-	if err != nil {
+	if errors.Is(err, errUnknown) {
 		return &api.GetVaultResultNotFound{Message: "no such request"}, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	return res, nil
 }
