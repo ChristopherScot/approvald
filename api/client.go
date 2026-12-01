@@ -408,13 +408,6 @@ func WithBreakerPolicy(p BreakerPolicy) TransportOption {
 	}
 }
 
-// withBreaker installs an already-built Breaker, for tests that then
-// assert on it. Unexported so callers cannot pass one whose zero
-// value disables the circuit.
-func withBreaker(b *Breaker) TransportOption {
-	return func(c *HTTPClient) { c.breaker = b }
-}
-
 // WithMaxRetryAfter caps how long a server's Retry-After can park this
 // client. Past the cap the request
 // fails rather than waiting, since sleeping an hour inside a request
