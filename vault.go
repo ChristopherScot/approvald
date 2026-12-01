@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -217,16 +218,13 @@ func (v *vaultClient) do(ctx context.Context, method, path, token string, hdr ht
 	if err != nil {
 		return err
 	}
-	for k, vs := range hdr {
-		req.Header[k] = vs
-	}
+	maps.Copy(req.Header, hdr)
 	if token != "" {
 		req.Header.Set("X-Vault-Token", token)
 	}
 	resp, err := v.client.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
+		if ue, ok := errors.AsType[*url.Error](err); ok {
 			err = ue.Err
 		}
 		return fmt.Errorf("vault %s %s: %w", method, strings.SplitN(path, "?", 2)[0], err)

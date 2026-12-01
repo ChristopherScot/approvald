@@ -60,7 +60,7 @@ func parseSecretPath(s string) (secretPath, error) {
 	if s == "" || len(s) > 256 {
 		return "", errors.New("path must be 1-256 characters")
 	}
-	for _, seg := range strings.Split(s, "/") {
+	for seg := range strings.SplitSeq(s, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return "", errors.New("path segments must be non-empty names")
 		}

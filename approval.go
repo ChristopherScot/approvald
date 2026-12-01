@@ -405,8 +405,7 @@ type page struct {
 // status and wording chosen for the reader; anything else is not
 // something they can act on, so it says as little as possible.
 func errorPage(err error) page {
-	var ue *userError
-	if errors.As(err, &ue) {
+	if ue, ok := errors.AsType[*userError](err); ok {
 		return page{ue.code, ue.title, ue.msg, ""}
 	}
 	slog.Error("request failed", "err", err)
