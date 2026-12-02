@@ -110,8 +110,7 @@ func (svc service) Register(_ context.Context, req *api.RegisterReq) (api.Regist
 func (svc service) CreateVaultRequest(_ context.Context, req *api.CreateVaultRequestReq) (api.CreateVaultRequestRes, error) {
 	reg, err := svc.s.createVaultRequest(vaultKind(req.Kind), req.Path,
 		req.Field.Or(""), valueFormat(req.Format.Or("")))
-	var bad *badRequestError
-	if errors.As(err, &bad) {
+	if bad, ok := errors.AsType[*badRequestError](err); ok {
 		return &api.CreateVaultRequestBadRequest{Message: bad.msg}, nil
 	}
 	if err != nil {
