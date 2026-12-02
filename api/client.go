@@ -486,6 +486,21 @@ func isDigits(s string) bool {
 	return true
 }
 
+// delaySeconds reads the delay-seconds form of Retry-After; t is the text secs came from.
+func delaySeconds(secs int, t string, max time.Duration) (wait time.Duration, ok bool, tooLong bool) {
+	// Not secs < 0: Atoi reads "-0" as 0, so the sign has to be
+	// caught in the text. RFC 9110 has no negative delay-seconds.
+	if strings.HasPrefix(t, "-") {
+		return 0, false, false
+	}
+	// Duration is int64 nanoseconds: 9223372036854775 seconds
+	// multiplies out to -808ms, which reads as under max.
+	if int64(secs) > int64(max/time.Second) {
+		return 0, false, true
+	}
+	return time.Duration(secs) * time.Second, true, false
+}
+
 // retryAfter reads the server's own answer. RFC 9110 allows either a
 // delay in seconds or an HTTP-date, and servers send both in the wild.
 // The third result says the server asked for longer than max: the
@@ -499,35 +514,26 @@ func retryAfter(resp *http.Response, max time.Duration) (wait time.Duration, ok 
 		return 0, false, false
 	}
 
-	var d time.Duration
 	t := strings.TrimSpace(v)
 	secs, err := strconv.Atoi(t)
+	switch {
 	// A digit string too big for int64 is longer than any cap, not
 	// unreadable. Atoi reports ErrRange for it, which is not the same
 	// answer as "this is not a number".
-	if errors.Is(err, strconv.ErrRange) && isDigits(t) {
+	case errors.Is(err, strconv.ErrRange) && isDigits(t):
 		return 0, false, true
+	case err == nil:
+		return delaySeconds(secs, t, max)
 	}
-	if err == nil {
-		// Not secs < 0: Atoi reads "-0" as 0, so the sign has to be
-		// caught in the text. RFC 9110 has no negative delay-seconds.
-		if strings.HasPrefix(t, "-") {
-			return 0, false, false
-		}
-		// Duration is int64 nanoseconds: 9223372036854775 seconds
-		// multiplies out to -808ms, which reads as under max.
-		if int64(secs) > int64(max/time.Second) {
-			return 0, false, true
-		}
-		d = time.Duration(secs) * time.Second
-	} else if when, err := http.ParseTime(t); err == nil {
-		// time.Until saturates rather than wrapping, so no bound here.
-		d = time.Until(when)
-		if d < 0 {
-			d = 0
-		}
-	} else {
+
+	when, err := http.ParseTime(t)
+	if err != nil {
 		return 0, false, false
+	}
+	// time.Until saturates rather than wrapping, so no bound here.
+	d := time.Until(when)
+	if d < 0 {
+		d = 0
 	}
 
 	// max bounds our patience, not the server's answer. Stop rather
