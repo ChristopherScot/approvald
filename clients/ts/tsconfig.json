@@ -1,13 +1,10 @@
 {
   "// why": [
-    "The package is published, so it ships compiled JS and declarations:",
-    "Node refuses to strip types from anything under node_modules, so a",
-    "consumer of a TypeScript-source package fails at run time with",
-    "ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING. Only dist/ is published.",
+    "Ship compiled JavaScript and declarations from dist/. Node cannot",
+    "strip types from TypeScript files under node_modules.",
     "",
-    "allowImportingTsExtensions with rewriteRelativeImportExtensions:",
-    "the generator writes .ts on its relative imports, and tsc rewrites",
-    "them to .js on the way out so the emitted JS resolves."
+    "The generator uses .ts in relative imports. Let tsc accept those",
+    "imports and rewrite them to .js in the emitted JavaScript."
   ],
   "compilerOptions": {
     "target": "es2022",
