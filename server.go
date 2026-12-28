@@ -244,13 +244,29 @@ func (svc service) NewError(_ context.Context, err error) *api.ErrorStatusCode {
 		slog.Error("handler failed", "err", err)
 		msg = "internal error"
 	} else {
-		slog.Info("request refused", "status", code, "err", err)
+		slog.Info("request refused", "status", code, "reason", refusalReason(err))
 	}
 
 	return &api.ErrorStatusCode{
 		StatusCode: code,
 		Response:   api.Error{Message: msg},
 	}
+}
+
+// refusalReason describes a refused request for the log. ogen's parameter
+// errors quote the rejected value, and in a mangled approval link that can
+// be the token, so only the parameter's name is logged.
+func refusalReason(err error) string {
+	var params *ogenerrors.DecodeParamsError
+	if !errors.As(err, &params) {
+		return err.Error()
+	}
+	reason := "bad parameter in " + params.OperationID()
+	var param *ogenerrors.DecodeParamError
+	if errors.As(err, &param) {
+		reason += ": " + param.Name
+	}
+	return reason
 }
 
 // HandleRegisterToken checks the bearer token on POST /register.

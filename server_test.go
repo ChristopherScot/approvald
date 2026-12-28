@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -166,6 +168,18 @@ func TestRefusalsUseTheirOwnStatus(t *testing.T) {
 		want int
 	}{
 		{
+			"undecodable body",
+			withAuth(httptest.NewRequest(http.MethodPost, "/vault/requests",
+				strings.NewReader("kind=write")), "Bearer secret"),
+			http.StatusBadRequest,
+		},
+		{
+			"wrong content type",
+			withContentType(withAuth(httptest.NewRequest(http.MethodPost, "/register",
+				strings.NewReader("nonce=x")), "Bearer secret"), "text/plain"),
+			http.StatusUnsupportedMediaType,
+		},
+		{
 			"no bearer token",
 			httptest.NewRequest(http.MethodPost, "/register",
 				strings.NewReader("nonce=x")),
@@ -184,7 +198,9 @@ func TestRefusalsUseTheirOwnStatus(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			if tc.req.Header.Get("Content-Type") == "" {
+				tc.req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			}
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, tc.req)
 			if w.Code != tc.want {
@@ -192,6 +208,10 @@ func TestRefusalsUseTheirOwnStatus(t *testing.T) {
 			}
 			if w.Code == http.StatusInternalServerError {
 				t.Error("a refused request reported the service as broken")
+			}
+			var e api.Error
+			if err := e.UnmarshalJSON(w.Body.Bytes()); err != nil || e.Message == "" {
+				t.Errorf("body %s is not the spec's Error (%v)", w.Body, err)
 			}
 		})
 	}
@@ -216,11 +236,41 @@ func TestAnUpstreamContentTypeIsNotTheCallersFault(t *testing.T) {
 
 	res := testService(t).NewError(t.Context(), fmt.Errorf("calling upstream: %w", err))
 	if res.StatusCode != http.StatusInternalServerError {
-		t.Errorf("status = %d, want %d", res.StatusCode, http.StatusInternalServerError)
+		t.Errorf("NewError(upstream HTML).StatusCode = %d, want %d", res.StatusCode, http.StatusInternalServerError)
 	}
 	if res.Response.Message != "internal error" {
-		t.Errorf("message = %q, want the fixed one", res.Response.Message)
+		t.Errorf("NewError(upstream HTML) message = %q, want the fixed one", res.Response.Message)
 	}
+}
+
+// The spec says nothing may log the request path. With a segment missing,
+// the token lands in the verb, and ogen's error quotes the verb.
+func TestAMangledLinkDoesNotLogItsToken(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	h, err := handlerWith(testService(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/d/n/approve/secret-token-value", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusBadRequest)
+	}
+	if strings.Contains(logs.String(), "secret-token-value") {
+		t.Errorf("the token reached the log: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "verb") {
+		t.Errorf("the log does not name the bad parameter: %s", logs.String())
+	}
+}
+
+func withContentType(r *http.Request, v string) *http.Request {
+	r.Header.Set("Content-Type", v)
+	return r
 }
 
 func withAuth(r *http.Request, v string) *http.Request {
