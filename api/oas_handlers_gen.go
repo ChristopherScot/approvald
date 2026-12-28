@@ -39,6 +39,9 @@ func recordError(string, error) {}
 //
 // POST /vault/requests
 func (s *Server) handleCreateVaultRequestRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/vault/requests"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	ctx := r.Context()
@@ -104,8 +107,9 @@ func (s *Server) handleCreateVaultRequestRequest(args [0]string, argsEscaped boo
 			OperationContext: opErrContext,
 			Err:              err,
 		}
-		defer recordError("DecodeRequest", err)
-		s.cfg.ErrorHandler(ctx, w, r, err)
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w); encodeErr != nil {
+			defer recordError("DecodeRequest", err)
+		}
 		return
 	}
 	defer func() {
@@ -124,6 +128,7 @@ func (s *Server) handleCreateVaultRequestRequest(args [0]string, argsEscaped boo
 			Body:             request,
 			RawBody:          rawBody,
 			Params:           middleware.Parameters{},
+			ParamsStruct:     nil,
 			Raw:              r,
 		}
 
@@ -180,6 +185,9 @@ func (s *Server) handleCreateVaultRequestRequest(args [0]string, argsEscaped boo
 //
 // GET /healthz
 func (s *Server) handleGetHealthzRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/healthz"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	ctx := r.Context()
@@ -200,6 +208,7 @@ func (s *Server) handleGetHealthzRequest(args [0]string, argsEscaped bool, w htt
 			Body:             nil,
 			RawBody:          rawBody,
 			Params:           middleware.Parameters{},
+			ParamsStruct:     nil,
 			Raw:              r,
 		}
 
@@ -257,6 +266,9 @@ func (s *Server) handleGetHealthzRequest(args [0]string, argsEscaped bool, w htt
 //
 // GET /vault/requests/{id}/result
 func (s *Server) handleGetVaultResultRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/vault/requests/{id}/result"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	ctx := r.Context()
@@ -320,8 +332,9 @@ func (s *Server) handleGetVaultResultRequest(args [1]string, argsEscaped bool, w
 			OperationContext: opErrContext,
 			Err:              err,
 		}
-		defer recordError("DecodeParams", err)
-		s.cfg.ErrorHandler(ctx, w, r, err)
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
 		return
 	}
 
@@ -342,7 +355,8 @@ func (s *Server) handleGetVaultResultRequest(args [1]string, argsEscaped bool, w
 					In:   "path",
 				}: params.ID,
 			},
-			Raw: r,
+			ParamsStruct: params,
+			Raw:          r,
 		}
 
 		type (
@@ -399,6 +413,9 @@ func (s *Server) handleGetVaultResultRequest(args [1]string, argsEscaped bool, w
 //
 // POST /register
 func (s *Server) handleRegisterRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/register"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	ctx := r.Context()
@@ -464,8 +481,9 @@ func (s *Server) handleRegisterRequest(args [0]string, argsEscaped bool, w http.
 			OperationContext: opErrContext,
 			Err:              err,
 		}
-		defer recordError("DecodeRequest", err)
-		s.cfg.ErrorHandler(ctx, w, r, err)
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w); encodeErr != nil {
+			defer recordError("DecodeRequest", err)
+		}
 		return
 	}
 	defer func() {
@@ -484,6 +502,7 @@ func (s *Server) handleRegisterRequest(args [0]string, argsEscaped bool, w http.
 			Body:             request,
 			RawBody:          rawBody,
 			Params:           middleware.Parameters{},
+			ParamsStruct:     nil,
 			Raw:              r,
 		}
 
@@ -540,6 +559,9 @@ func (s *Server) handleRegisterRequest(args [0]string, argsEscaped bool, w http.
 //
 // POST /d/{nonce}/{token}/{verb}
 func (s *Server) handleTapRequest(args [3]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/d/{nonce}/{token}/{verb}"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	ctx := r.Context()
@@ -557,8 +579,9 @@ func (s *Server) handleTapRequest(args [3]string, argsEscaped bool, w http.Respo
 			OperationContext: opErrContext,
 			Err:              err,
 		}
-		defer recordError("DecodeParams", err)
-		s.cfg.ErrorHandler(ctx, w, r, err)
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
 		return
 	}
 
@@ -587,7 +610,8 @@ func (s *Server) handleTapRequest(args [3]string, argsEscaped bool, w http.Respo
 					In:   "path",
 				}: params.Verb,
 			},
-			Raw: r,
+			ParamsStruct: params,
+			Raw:          r,
 		}
 
 		type (
@@ -644,6 +668,9 @@ func (s *Server) handleTapRequest(args [3]string, argsEscaped bool, w http.Respo
 //
 // GET /d/{nonce}/{token}/{verb}
 func (s *Server) handleTapConfirmRequest(args [3]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/d/{nonce}/{token}/{verb}"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	ctx := r.Context()
@@ -661,8 +688,9 @@ func (s *Server) handleTapConfirmRequest(args [3]string, argsEscaped bool, w htt
 			OperationContext: opErrContext,
 			Err:              err,
 		}
-		defer recordError("DecodeParams", err)
-		s.cfg.ErrorHandler(ctx, w, r, err)
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
 		return
 	}
 
@@ -691,7 +719,8 @@ func (s *Server) handleTapConfirmRequest(args [3]string, argsEscaped bool, w htt
 					In:   "path",
 				}: params.Verb,
 			},
-			Raw: r,
+			ParamsStruct: params,
+			Raw:          r,
 		}
 
 		type (
@@ -748,6 +777,9 @@ func (s *Server) handleTapConfirmRequest(args [3]string, argsEscaped bool, w htt
 //
 // GET /vault/callback
 func (s *Server) handleVaultCallbackRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/vault/callback"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	ctx := r.Context()
@@ -765,8 +797,9 @@ func (s *Server) handleVaultCallbackRequest(args [0]string, argsEscaped bool, w 
 			OperationContext: opErrContext,
 			Err:              err,
 		}
-		defer recordError("DecodeParams", err)
-		s.cfg.ErrorHandler(ctx, w, r, err)
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
 		return
 	}
 
@@ -799,7 +832,8 @@ func (s *Server) handleVaultCallbackRequest(args [0]string, argsEscaped bool, w 
 					In:   "cookie",
 				}: params.ApprovaldLogin,
 			},
-			Raw: r,
+			ParamsStruct: params,
+			Raw:          r,
 		}
 
 		type (
@@ -856,6 +890,9 @@ func (s *Server) handleVaultCallbackRequest(args [0]string, argsEscaped bool, w 
 //
 // GET /v/{id}/{token}
 func (s *Server) handleVaultConfirmRequest(args [2]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/v/{id}/{token}"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	ctx := r.Context()
@@ -873,8 +910,9 @@ func (s *Server) handleVaultConfirmRequest(args [2]string, argsEscaped bool, w h
 			OperationContext: opErrContext,
 			Err:              err,
 		}
-		defer recordError("DecodeParams", err)
-		s.cfg.ErrorHandler(ctx, w, r, err)
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
 		return
 	}
 
@@ -899,7 +937,8 @@ func (s *Server) handleVaultConfirmRequest(args [2]string, argsEscaped bool, w h
 					In:   "path",
 				}: params.Token,
 			},
-			Raw: r,
+			ParamsStruct: params,
+			Raw:          r,
 		}
 
 		type (
@@ -955,6 +994,9 @@ func (s *Server) handleVaultConfirmRequest(args [2]string, argsEscaped bool, w h
 //
 // POST /v/{id}/{token}/{verb}
 func (s *Server) handleVaultDecideRequest(args [3]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/v/{id}/{token}/{verb}"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	ctx := r.Context()
@@ -972,8 +1014,9 @@ func (s *Server) handleVaultDecideRequest(args [3]string, argsEscaped bool, w ht
 			OperationContext: opErrContext,
 			Err:              err,
 		}
-		defer recordError("DecodeParams", err)
-		s.cfg.ErrorHandler(ctx, w, r, err)
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
 		return
 	}
 
@@ -1002,7 +1045,8 @@ func (s *Server) handleVaultDecideRequest(args [3]string, argsEscaped bool, w ht
 					In:   "path",
 				}: params.Verb,
 			},
-			Raw: r,
+			ParamsStruct: params,
+			Raw:          r,
 		}
 
 		type (

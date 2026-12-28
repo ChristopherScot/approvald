@@ -221,19 +221,22 @@ func (svc service) Tap(_ context.Context, p api.TapParams) (api.TapRes, error) {
 // ogen returns the error to the caller but does not log it, so without
 // this a failure leaves nothing on the server saying what happened.
 //
-// The status comes from ogen where ogen knows it. This is not only the
-// handler's errors: a rejected bearer token, an undecodable body and a
+// The status comes from ogen for a request that ogen refuses. These are
+// not handler errors: a rejected bearer token, an undecodable body and a
 // bad path parameter all arrive here as typed errors carrying their own
 // status. Answering 500 to all of them told an unauthorized caller that
 // the service was broken, when it had correctly refused them.
 //
-// Anything without a status of its own is ours and unexpected, so it is
-// a 500 - and the message is fixed, because an internal error string is
-// not something a caller should be told.
+// Anything else is ours and unexpected, so it is a 500 - and the message
+// is fixed, because an internal error string is not something a caller
+// should be told.
 func (svc service) NewError(_ context.Context, err error) *api.ErrorStatusCode {
-	code := ogenerrors.ErrorCode(err)
-	if code == 0 {
-		code = http.StatusInternalServerError
+	code := http.StatusInternalServerError
+	// ErrorCode alone also gives 415 when a generated client that a handler
+	// calls gets an unexpected Content-Type.
+	var rejected ogenerrors.Error
+	if errors.As(err, &rejected) {
+		code = ogenerrors.ErrorCode(err)
 	}
 
 	msg := http.StatusText(code)

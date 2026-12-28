@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -193,6 +194,32 @@ func TestRefusalsUseTheirOwnStatus(t *testing.T) {
 				t.Error("a refused request reported the service as broken")
 			}
 		})
+	}
+}
+
+// A generated client reports an upstream's HTML page with the same error
+// type as a caller's wrong Content-Type. Only the caller's mistake is a 415.
+func TestAnUpstreamContentTypeIsNotTheCallersFault(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<h1>Starting</h1>")
+	}))
+	defer upstream.Close()
+	c, err := api.New(upstream.URL, "approvald", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.GetHealthz(t.Context())
+	if err == nil {
+		t.Fatal("GetHealthz accepted an HTML page")
+	}
+
+	res := testService(t).NewError(t.Context(), fmt.Errorf("calling upstream: %w", err))
+	if res.StatusCode != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", res.StatusCode, http.StatusInternalServerError)
+	}
+	if res.Response.Message != "internal error" {
+		t.Errorf("message = %q, want the fixed one", res.Response.Message)
 	}
 }
 

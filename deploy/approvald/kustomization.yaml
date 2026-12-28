@@ -1,6 +1,7 @@
-# Required: argocd-image-updater writes the image digest into the
-# `images:` block below. Without this file the app renders as a plain
-# Directory and image automation silently skips it.
+# Image Updater pins the digest for :latest on the live Argo CD
+# Application in spec.source.kustomize.images. Argo CD uses this
+# Kustomization to apply it. Without this file, Argo CD treats the
+# manifests as a plain directory and Image Updater skips the app.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
